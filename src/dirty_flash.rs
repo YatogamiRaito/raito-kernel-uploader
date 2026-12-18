@@ -104,7 +104,12 @@ pub fn parse_hex(s: &str) -> Vec<u8> {
         .filter(|b| !b.is_ascii_whitespace())
         .map_while(|b| (b as char).to_digit(16).map(|d| d as u8))
         .collect();
-    digits.chunks_exact(2).map(|p| (p[0] << 4) | p[1]).collect()
+    digits
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[hi, lo]| (hi << 4) | lo)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
