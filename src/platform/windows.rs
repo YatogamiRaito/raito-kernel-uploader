@@ -59,8 +59,10 @@ fn registry_string(
     }
     let len = (required as usize).min(buf.len());
     let units: Vec<u16> = buf[..len]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     let s = from_wide(&units);
     (!s.is_empty()).then_some(s)

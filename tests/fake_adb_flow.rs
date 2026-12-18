@@ -137,7 +137,8 @@ fn android_to_skyward_happy_path() {
         .into_iter()
         .filter(|l| l != "devices" && l != "version" && !l.contains("dumpsys"))
         .collect();
-    let zip = f.zip.display().to_string();
+    // Uygulama yolu canonicalize eder (macOS: /var -> /private/var), beklenen yol da öyle olmalı.
+    let zip = std::fs::canonicalize(&f.zip).unwrap().display().to_string();
     let expected_start = [
         "get-state",
         "shell getprop ro.boot.bootloader",
