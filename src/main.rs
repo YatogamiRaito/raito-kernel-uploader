@@ -1,0 +1,278 @@
+//! Raito Kernel Uploader: Raito ROM (One UI 9, Galaxy S20 FE) sürüm zip'ini adb sideload ile kurar.
+//! install.ps1'in Rust'a taşınmış hali. Akış: installer.rs, işletim sistemine özgü kod: platform/.
+
+mod adb;
+mod checksum;
+mod error;
+mod installer;
+mod platform;
+mod rom;
+mod tools;
+mod ui;
+mod usb;
+
+use clap::{Args, Parser, Subcommand};
+use error::AppError;
+use std::ffi::OsString;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use ui::Ui;
+
+#[derive(Parser)]
+#[command(
+    name = "raito-kernel-uploader",
+    version,
+    about = "Installs a Raito ROM (One UI 9 for Galaxy S20 FE, SM-G780G / SM-G781B) release zip over adb sideload.",
+    long_about = "Installs a Raito ROM release zip over adb sideload. Downloads Google's platform-tools if adb is \
+                  missing, checks the phone model, verifies the zip against its .sha256 and sideloads it through \
+                  Skyward, OrangeFox or TWRP. It never formats, wipes or erases anything.\n\n\
+                  Example: raito-kernel-uploader S20FE-OneUI9-2026.12.18.zip",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    install: InstallArgs,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Install a release zip (the default when a zip is given directly)
+    Install(InstallArgs),
+    /// Download the latest ROM release (not available yet; see the roadmap)
+    DownloadRom,
+}
+
+#[derive(Args, Clone, Default)]
+struct InstallArgs {
+    /// The release zip. Its .sha256 must be next to it. Asked for when left out.
+    #[arg(value_name = "ZIP")]
+    zip_positional: Option<PathBuf>,
+    /// Same as ZIP (install.ps1's -Zip also works)
+    #[arg(
+        short = 'z',
+        long = "zip",
+        value_name = "ZIP",
+        conflicts_with = "zip_positional"
+    )]
+    zip: Option<PathBuf>,
+    /// Do not ask for confirmations (the model question in sideload mode is still asked)
+    #[arg(short = 'y', long)]
+    yes: bool,
+    /// Use this adb instead of searching PATH or downloading platform-tools
+    #[arg(long, value_name = "PATH")]
+    adb: Option<PathBuf>,
+    /// Do not wait for Enter before closing (Windows, when started by double-click)
+    #[arg(long)]
+    no_pause: bool,
+    /// Plain output without colors
+    #[arg(long)]
+    no_color: bool,
+}
+
+/// install.ps1 kullanıcılarının alışkanlığı: `-Zip x.zip` / `-zip x.zip` -> `--zip x.zip`.
+fn powershell_compatible_args() -> Vec<OsString> {
+    std::env::args_os()
+        .map(|a| match a.to_str() {
+            Some(s) if s.eq_ignore_ascii_case("-zip") => OsString::from("--zip"),
+            _ => a,
+        })
+        .collect()
+}
+
+/// install.ps1'deki `$Here`: uygulamanın bulunduğu klasör.
+fn app_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Ek: zip verilmediyse yanında .sha256 olan zip'leri arar (çift tıkla açılış için).
+fn find_release_zips(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_zip = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
+            if is_zip && path.is_file() && checksum::sha_file_for(&path).is_file() {
+                let canon = std::fs::canonicalize(&path).unwrap_or(path);
+                if !found.contains(&canon) {
+                    found.push(canon);
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Sürükle-bırak ile yapıştırılan yolun tırnaklarını ve boşluklarını temizler.
+fn clean_dropped_path(input: &str) -> PathBuf {
+    let s = input.trim();
+    let s = s
+        .strip_prefix('"')
+        .and_then(|x| x.strip_suffix('"'))
+        .or_else(|| s.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
+        .unwrap_or(s);
+    PathBuf::from(s)
+}
+
+fn resolve_zip(ui: &Ui, args: &InstallArgs, here: &Path) -> Result<PathBuf, AppError> {
+    if let Some(z) = args.zip.clone().or_else(|| args.zip_positional.clone()) {
+        return Ok(z);
+    }
+    let mut dirs = vec![here.to_path_buf()];
+    if let Ok(cwd) = std::env::current_dir() {
+        dirs.push(cwd);
+    }
+    let candidates = find_release_zips(&dirs);
+    let interactive = std::io::stdin().is_terminal();
+    if candidates.len() == 1 {
+        let zip = candidates[0].clone();
+        ui.say(&format!("Found release zip: {}", zip.display()));
+        if ui.confirm_enter("Install this zip?") {
+            return Ok(zip);
+        }
+        return Err(AppError::Cancelled);
+    }
+    if !interactive {
+        return Err(AppError::Fail(
+            "No zip given. Run: raito-kernel-uploader <S20FE-OneUI9-date>.zip (its .sha256 must be next to it)".into(),
+        ));
+    }
+    if candidates.len() > 1 {
+        ui.plain("Several release zips were found:");
+        for c in &candidates {
+            ui.plain(&format!("    {}", c.display()));
+        }
+    }
+    ui.plain("Drag the release zip onto this window (or type its path) and press Enter.");
+    match ui.read_line("Release zip") {
+        Some(s) if !s.trim().is_empty() => Ok(clean_dropped_path(&s)),
+        _ => Err(AppError::Cancelled),
+    }
+}
+
+fn run_install(ui: &Ui, args: &InstallArgs, here: PathBuf) -> Result<(), AppError> {
+    let zip = resolve_zip(ui, args, &here)?;
+    let opts = installer::Options {
+        zip,
+        adb: args.adb.clone(),
+    };
+    installer::Installer::new(ui, platform::current(), here, opts).run()
+}
+
+fn log_file_name() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("raito-kernel-uploader-{secs}.log")
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse_from(powershell_compatible_args());
+    let platform = platform::current();
+
+    let (args, download_rom) = match cli.command {
+        Some(Command::Install(a)) => (a, false),
+        Some(Command::DownloadRom) => (InstallArgs::default(), true),
+        None => (cli.install, false),
+    };
+
+    let color = !args.no_color
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::io::stdout().is_terminal()
+        && platform.enable_ansi();
+    let mut ui = Ui::new(color, args.yes);
+    let here = app_dir();
+
+    // Log klasörü: uygulama klasörü yazılabiliyorsa orası, değilse kullanıcı veri klasörü, o da yoksa geçici klasör.
+    let log_dir = [
+        Some(here.join("logs")),
+        platform.user_data_dir().map(|d| d.join("logs")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|d| tools::is_writable_dir(d))
+    .unwrap_or_else(std::env::temp_dir);
+    ui.open_log(&log_dir, &log_file_name());
+
+    let result = if download_rom {
+        use rom::RomSource;
+        let source = rom::GithubReleases::default();
+        match source.latest() {
+            Ok(r) => {
+                ui.say(&format!("Latest release: {}", r.tag));
+                Ok(())
+            }
+            Err(e) => Err(AppError::Fail(format!(
+                "{e}. Download the zip and its .sha256 from {} and run: raito-kernel-uploader <zip>",
+                source.releases_page()
+            ))),
+        }
+    } else {
+        run_install(&ui, &args, here)
+    };
+
+    let code = match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            ui.error(&e.to_string());
+            if let Some(p) = ui.log_path() {
+                ui.plain(&format!("    A log of this run is in {}", p.display()));
+            }
+            ExitCode::from(1)
+        }
+    };
+
+    // Ek: Windows'ta çift tıkla açıldıysa pencere hemen kapanıp mesaj kaybolmasın.
+    if !args.no_pause && platform.launched_in_own_console() && std::io::stdin().is_terminal() {
+        let _ = ui.read_line("Press Enter to close this window");
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_paths_are_cleaned() {
+        assert_eq!(
+            clean_dropped_path("\"C:\\a b\\x.zip\" "),
+            PathBuf::from("C:\\a b\\x.zip")
+        );
+        assert_eq!(
+            clean_dropped_path("'/tmp/x.zip'"),
+            PathBuf::from("/tmp/x.zip")
+        );
+        assert_eq!(
+            clean_dropped_path("/tmp/x.zip"),
+            PathBuf::from("/tmp/x.zip")
+        );
+    }
+
+    #[test]
+    fn cli_parses_positional_and_flag() {
+        let c = Cli::try_parse_from(["rku", "a.zip", "-y"]).unwrap();
+        assert_eq!(c.install.zip_positional, Some(PathBuf::from("a.zip")));
+        assert!(c.install.yes);
+        let c = Cli::try_parse_from(["rku", "--zip", "b.zip"]).unwrap();
+        assert_eq!(c.install.zip, Some(PathBuf::from("b.zip")));
+        assert!(
+            Cli::try_parse_from(["rku", "download-rom"])
+                .unwrap()
+                .command
+                .is_some()
+        );
+    }
+}
