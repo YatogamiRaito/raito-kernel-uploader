@@ -82,7 +82,17 @@ Results:
   started in recovery or sideload mode so the installed ROM could not be read. The app recommends Format Data and
   asks before continuing.
 
-The app only reads (`getprop`, file checks, the boot header); it never formats or wipes anything.
+Signature changes do not block a dirty flash. Android keeps the data of a system app whose signature changed
+(`ReconcilePackageUtils`: "System package … signature changed; retaining data."), so a ROM signed with another key
+needs no check.
+
+Root is shown, not judged. In recovery the app lists `/data/adb/magisk`, `/data/adb/ksu` and `/data/adb/ap`, and each
+module in `/data/adb/modules` with its `disable`, `remove` and `zygisk` markers. Magisk and APatch stop running because
+the Raito kernel replaces them; modules that are turned on are named, with the Volume Down rescue from the Raito
+README. Whether a module stops the phone from booting cannot be known before the install.
+
+The app only reads (`getprop`, file checks, the boot header); it never formats or wipes anything, and it does not
+turn modules off.
 
 ## Platforms
 

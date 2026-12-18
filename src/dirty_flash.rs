@@ -31,7 +31,7 @@ use std::path::Path;
 pub const ANDROID_PROBE: &str = "for p in ro.unica.version ro.unica.device ro.build.version.release ro.build.version.oneui ro.build.display.id; do echo $p=$(getprop $p); done; echo raito_props=$(getprop | grep -ci raito); for f in /vendor/bin/init.raito.repair.sh /system/bin/raito_redexopt.sh; do [ -e $f ] && echo raito_file=$f; done; true";
 
 /// Recovery'de (root kabuk) çalıştırılan okuma komutu: boot bölümünün başlığı, /data durumu ve Raito izi.
-pub const RECOVERY_PROBE: &str = "b=/dev/block/by-name/boot; [ -e $b ] || b=/dev/block/bootdevice/by-name/boot; H=$(dd if=$b bs=64 count=1 2>/dev/null | od -An -tx1 -v 2>/dev/null | tr -d ' \\n'); case $H in '') H=$(dd if=$b bs=64 count=1 2>/dev/null | xxd -p 2>/dev/null | tr -d '\\n');; esac; echo boot=$H; if grep -q ' /data ' /proc/mounts; then if [ -e /data/system ]; then echo data=used; else echo data=empty; fi; else echo data=unmounted; fi; [ -e /cache/recovery/last_raito-repair.txt ] && echo raito=yes; [ -d /data/adb/modules ] && echo modules=$(ls /data/adb/modules 2>/dev/null | wc -l); true";
+pub const RECOVERY_PROBE: &str = "b=/dev/block/by-name/boot; [ -e $b ] || b=/dev/block/bootdevice/by-name/boot; H=$(dd if=$b bs=64 count=1 2>/dev/null | od -An -tx1 -v 2>/dev/null | tr -d ' \\n'); case $H in '') H=$(dd if=$b bs=64 count=1 2>/dev/null | xxd -p 2>/dev/null | tr -d '\\n');; esac; echo boot=$H; if grep -q ' /data ' /proc/mounts; then if [ -e /data/system ]; then echo data=used; else echo data=empty; fi; else echo data=unmounted; fi; [ -e /cache/recovery/last_raito-repair.txt ] && echo raito=yes; [ -d /data/adb/modules ] && echo modules=$(ls /data/adb/modules 2>/dev/null | wc -l); for t in magisk ksu ap; do [ -d /data/adb/$t ] && echo root=$t; done; for m in /data/adb/modules/*; do [ -d $m ] || continue; f=; [ -e $m/disable ] && f=${f}d; [ -e $m/remove ] && f=${f}r; [ -d $m/zygisk ] && f=${f}z; echo module=${m##*/}:$f; done; true";
 
 // ---------------------------------------------------------------------------------------------
 // boot.img başlığı
@@ -225,6 +225,50 @@ pub struct PhoneFacts {
     pub data: DataState,
     /// /data/adb/modules altındaki root modülü sayısı (okunabildiyse).
     pub root_modules: Option<u32>,
+    /// /data/adb altında klasörü bulunan root araçları.
+    pub root_tools: Vec<RootTool>,
+    /// /data/adb/modules altındaki modüller.
+    pub modules: Vec<RootModule>,
+}
+
+/// /data/adb altındaki klasöründen tanınan root aracı. Klasör, aracın kurulduğunu kesin
+/// gösterir; araç kaldırıldıktan sonra da kalabilir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootTool {
+    /// /data/adb/magisk
+    Magisk,
+    /// /data/adb/ksu (KernelSU ve çatalları; Raito'nun BakaSU'su dahil)
+    KernelSu,
+    /// /data/adb/ap
+    APatch,
+}
+
+impl fmt::Display for RootTool {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RootTool::Magisk => "Magisk",
+            RootTool::KernelSu => "KernelSU",
+            RootTool::APatch => "APatch",
+        })
+    }
+}
+
+/// /data/adb/modules/<id>. Bayraklar, Magisk, KernelSU ve APatch'te aynı anlamdaki dosyalardır.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RootModule {
+    pub id: String,
+    /// `disable` dosyası var: modül kapalı.
+    pub disabled: bool,
+    /// `remove` dosyası var: bir sonraki açılışta silinecek.
+    pub removing: bool,
+    /// `zygisk/` klasörü var: Zygisk gerekir.
+    pub zygisk: bool,
+}
+
+impl RootModule {
+    fn active(&self) -> bool {
+        !self.disabled && !self.removing
+    }
 }
 
 impl Default for PhoneFacts {
@@ -235,6 +279,8 @@ impl Default for PhoneFacts {
             boot: None,
             data: DataState::Unknown,
             root_modules: None,
+            root_tools: Vec::new(),
+            modules: Vec::new(),
         }
     }
 }
@@ -312,6 +358,84 @@ pub fn apply_recovery_probe(lines: &[String], facts: &mut PhoneFacts) {
         facts.rom = InstalledRom::Raito;
     }
     facts.root_modules = get(&pairs, "modules").parse().ok();
+    facts.root_tools = pairs
+        .iter()
+        .filter(|(k, _)| k == "root")
+        .filter_map(|(_, v)| match v.as_str() {
+            "magisk" => Some(RootTool::Magisk),
+            "ksu" => Some(RootTool::KernelSu),
+            "ap" => Some(RootTool::APatch),
+            _ => None,
+        })
+        .collect();
+    facts.modules = pairs
+        .iter()
+        .filter(|(k, _)| k == "module")
+        .filter_map(|(_, v)| {
+            let (id, flags) = v.rsplit_once(':')?;
+            (!id.is_empty()).then(|| RootModule {
+                id: id.to_string(),
+                disabled: flags.contains('d'),
+                removing: flags.contains('r'),
+                zygisk: flags.contains('z'),
+            })
+        })
+        .collect();
+}
+
+fn name_list(names: &[&str]) -> String {
+    const MAX: usize = 8;
+    let mut out = names
+        .iter()
+        .take(MAX)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > MAX {
+        out.push_str(&format!(" and {} more", names.len() - MAX));
+    }
+    out
+}
+
+/// Root araçları ve modüller için notlar. Karar vermez: bir modülün açılışı bozup
+/// bozmayacağı önceden bilinemez, yalnızca ne olduğu ve kurtarma yolu kesin.
+fn root_notes(phone: &PhoneFacts) -> Vec<String> {
+    let mut notes = Vec::new();
+    for tool in &phone.root_tools {
+        if *tool != RootTool::KernelSu {
+            notes.push(format!(
+                "{tool} was installed on this phone. It will not run on Raito, because the Raito kernel replaces it and has its own root (BakaSU). Its files in /data/adb stay."
+            ));
+        }
+    }
+    let active: Vec<&RootModule> = phone.modules.iter().filter(|m| m.active()).collect();
+    let rescue = "If the phone does not start, press Volume Down a few times while the Samsung logo is shown: modules are disabled for that boot.";
+    if !active.is_empty() {
+        let names: Vec<&str> = active.iter().map(|m| m.id.as_str()).collect();
+        notes.push(format!(
+            "{} root module(s) are turned on: {}. They stay in /data/adb/modules and may start with BakaSU on Raito. {rescue}",
+            active.len(),
+            name_list(&names)
+        ));
+        let zygisk: Vec<&str> = active
+            .iter()
+            .filter(|m| m.zygisk)
+            .map(|m| m.id.as_str())
+            .collect();
+        if !zygisk.is_empty() {
+            notes.push(format!(
+                "Zygisk module(s) need Zygisk Next on Raito: {}.",
+                name_list(&zygisk)
+            ));
+        }
+    } else if phone.modules.is_empty()
+        && let Some(n) = phone.root_modules.filter(|n| *n > 0)
+    {
+        notes.push(format!(
+            "{n} root module(s) from the installed ROM are in /data/adb/modules. {rescue}"
+        ));
+    }
+    notes
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -373,11 +497,7 @@ pub fn decide(phone: &PhoneFacts, release: &ReleaseInfo) -> Verdict {
     let mut reasons = Vec::new();
     let mut notes = Vec::new();
 
-    if let Some(n) = phone.root_modules.filter(|n| *n > 0) {
-        notes.push(format!(
-            "{n} root module(s) from the installed ROM are in /data/adb/modules. If the phone does not start after the install, hold Volume Down while it starts to disable them."
-        ));
-    }
+    notes.extend(root_notes(phone));
 
     // /data boşsa geri getirilecek veri yok: her ROM'dan temiz kurulum.
     if phone.data == DataState::Empty {
@@ -666,7 +786,7 @@ mod tests {
             android: Some(android),
             boot: Some(bv((16, 0, 0), patch)),
             data: DataState::Used,
-            root_modules: None,
+            ..PhoneFacts::default()
         }
     }
 
@@ -805,5 +925,100 @@ mod tests {
         p.root_modules = Some(3);
         let v = decide(&p, &release((2026, 9)));
         assert!(v.notes.iter().any(|n| n.contains("3 root module")));
+    }
+
+    #[test]
+    fn root_tools_and_modules_parsed() {
+        let mut facts = PhoneFacts::default();
+        apply_recovery_probe(
+            &s(&[
+                "data=used",
+                "modules=4",
+                "root=magisk",
+                "root=ksu",
+                "module=zygisksu:z",
+                "module=playintegrityfix:zd",
+                "module=old_mod:r",
+                "module=sound:",
+            ]),
+            &mut facts,
+        );
+        assert_eq!(facts.root_tools, vec![RootTool::Magisk, RootTool::KernelSu]);
+        assert_eq!(facts.modules.len(), 4);
+        assert!(facts.modules[0].zygisk && facts.modules[0].active());
+        assert!(facts.modules[1].disabled && !facts.modules[1].active());
+        assert!(facts.modules[2].removing);
+        assert_eq!(facts.modules[3].id, "sound");
+    }
+
+    #[test]
+    fn root_notes_name_active_modules_and_foreign_root() {
+        let mut p = phone(
+            InstalledRom::Un1ca {
+                version: "3.2.1".into(),
+            },
+            17,
+            (2026, 9),
+        );
+        p.root_modules = Some(3);
+        p.root_tools = vec![RootTool::Magisk];
+        p.modules = vec![
+            RootModule {
+                id: "zygisksu".into(),
+                zygisk: true,
+                ..Default::default()
+            },
+            RootModule {
+                id: "off".into(),
+                disabled: true,
+                ..Default::default()
+            },
+            RootModule {
+                id: "sound".into(),
+                ..Default::default()
+            },
+        ];
+        let v = decide(&p, &release((2026, 9)));
+        assert!(
+            v.notes
+                .iter()
+                .any(|n| n.starts_with("Magisk was installed"))
+        );
+        assert!(
+            v.notes
+                .iter()
+                .any(|n| n.contains("2 root module(s) are turned on: zygisksu, sound."))
+        );
+        assert!(
+            v.notes
+                .iter()
+                .any(|n| n.contains("Zygisk Next on Raito: zygisksu."))
+        );
+        assert!(!v.notes.iter().any(|n| n.contains("off")));
+    }
+
+    #[test]
+    fn only_disabled_modules_give_no_module_note() {
+        let mut p = phone(InstalledRom::Raito, 17, (2026, 9));
+        p.root_modules = Some(1);
+        p.root_tools = vec![RootTool::KernelSu];
+        p.modules = vec![RootModule {
+            id: "a".into(),
+            disabled: true,
+            ..Default::default()
+        }];
+        let v = decide(&p, &release((2026, 9)));
+        assert!(
+            !v.notes
+                .iter()
+                .any(|n| n.contains("module") || n.contains("KernelSU"))
+        );
+    }
+
+    #[test]
+    fn long_module_list_is_cut() {
+        let names: Vec<String> = (0..10).map(|i| format!("m{i}")).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert!(name_list(&refs).ends_with("m7 and 2 more"));
     }
 }
