@@ -1,0 +1,51 @@
+# Raito Kernel Uploader
+
+Raito ROM (Galaxy S20 FE için One UI 9, SM-G780G ve SM-G781B) sürüm zip'ini `adb sideload` ile kurar. ROM'daki
+`install.ps1`'in Rust'a taşınmış halidir: aynı adımlar, aynı kontroller ve aynı mesajlar, üstüne ek kontroller ve
+adım adım yönlendirme. Hiçbir şeyi formatlamaz veya silmez.
+
+English: [README.md](README.md)
+
+## Kullanım
+
+Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:
+
+- `raito-kernel-uploader.exe`'ye çift tıklayın (yanındaki zip'i bulur ya da pencereye sürüklemenizi ister), veya
+- terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip`
+
+`-Zip <dosya>` da çalışır. Seçenekler ve ayrıntılar için [README.md](README.md).
+
+## install.ps1 eşleşmesi
+
+| install.ps1 | Rust |
+|---|---|
+| `Say` / `Fail` / `Write-Host -ForegroundColor` | `ui.rs` (`say`, `error`, renkler, log dosyası) |
+| `# 1. adb` (Get-Command, platform-tools indirme, Expand-Archive) | `tools.rs::locate_or_install_adb` |
+| Güncelleme uyarısı | `installer.rs::run` (metin birebir) |
+| `# 2. zip + checksum` | `checksum.rs` + `installer.rs::verify_checksum` |
+| `Adb-Text`, `Get-State` | `adb.rs::Adb::text`, `Adb::state` (`-join ''` ve `Trim` aynı) |
+| `Show-UsbDiagnosis` (Get-PnpDevice) | `usb.rs` + `platform/windows.rs` (SetupAPI/CfgMgr32) |
+| Model kontrolü (bootloader / sideload'da model sorusu) | `installer.rs::check_model` |
+| `# 4. recovery + sideload` (3 dk, 1 dk, 3 dk + 30 sn tanılama) | `installer.rs::enter_sideload` |
+| `adb sideload`, çıkış kodu, 1 GB / 30 sn kontrolü, OrangeFox çıkışı | `installer.rs::send` |
+
+Betikte olmayan her kontrol kodda `Ek:` yorumuyla işaretli. Kullanıcıya gösterilen İngilizce metinler betikten
+değiştirilmeden alındı; README ve XDA talimatları geçerli kalır.
+
+## Geliştirme
+
+```sh
+cargo test                                              # birim + sahte adb ile uçtan uca testler
+cargo build --release --target x86_64-pc-windows-gnu   # Linux'tan Windows exe (mingw-w64 gerekir)
+```
+
+`RAITO_UPLOADER_TIME_SCALE` ortam değişkeni yalnızca testlerde bekleme sürelerini kısaltır.
+
+## Yol haritası
+
+- ROM indirme (`download-rom`): GitHub Releases'tan son sürüm, devam ettirilebilir indirme, doğrulama ve kuruluma
+  aktarma. Arayüz `src/rom.rs` içindeki `RomSource` trait'i.
+- macOS USB tanılaması (IOKit), imzalı/notarize derlemeler.
+- Linux için udev kuralını kurma önerisi.
+- İmzalı Windows exe ve GitHub Releases'a ekleyen sürüm iş akışı.
+- Çeviriler (önce Türkçe) ve aynı çekirdeğin üstünde isteğe bağlı bir arayüz.
