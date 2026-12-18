@@ -6,6 +6,7 @@
 
 use crate::adb::Adb;
 use crate::checksum;
+use crate::dirty_flash::{self, Outcome, PhoneFacts, ReleaseInfo};
 use crate::error::{AppError, Result, fail};
 use crate::platform::Platform;
 use crate::tools;
@@ -25,6 +26,8 @@ const LOW_BATTERY_PERCENT: u8 = 30;
 pub struct Options {
     pub zip: PathBuf,
     pub adb: Option<PathBuf>,
+    /// Ek: dirty flash kontrolü "Format Data gerekli" derse durmak yerine yalnızca uyar.
+    pub ignore_dirty_flash_check: bool,
 }
 
 pub struct Installer<'a> {
@@ -216,6 +219,9 @@ impl<'a> Installer<'a> {
         // ---- [3/6] install.ps1 "# 2. zip + checksum" -----------------------------------------
         ui.step(3, TOTAL_STEPS, "Verifying the release zip");
         self.verify_checksum(&zip, &sha_file, &expected)?;
+        // Ek: dirty flash kontrolü için zip'teki kernel seviyesi ve Android sürümü.
+        let release = dirty_flash::read_release_info(&zip);
+        self.show_release_info(&release);
 
         // ---- [4/6] install.ps1 "# 3. device" -------------------------------------------------
         ui.step(4, TOTAL_STEPS, "Finding the phone");
@@ -223,11 +229,21 @@ impl<'a> Installer<'a> {
         ui.say(&format!("Phone state: {state}"));
         let model = self.check_model(&adb, &state)?;
         self.check_battery(&adb, &state)?;
+        // Ek: kurulu ROM'u Android'deyken oku. Stok ya da başka bir ROM ise telefon yeniden başlatılmadan durulur;
+        // kernel seviyesi recovery'de okunur ve son karar sideload'dan hemen önce verilir.
+        let mut facts = self.read_android_facts(&adb, &state);
+        let early = dirty_flash::decide(&facts, &release);
+        if early.outcome == Outcome::FormatRequired {
+            self.dirty_flash_gate(&early)?;
+        }
 
         // Ek: telefona dokunmadan önce özet ve tek onay noktası.
         let zip_bytes = fs::metadata(&zip).map(|m| m.len()).unwrap_or(0);
         ui.blank();
         ui.plain(&format!("    Phone:   {model} ({state})"));
+        if facts.rom != dirty_flash::InstalledRom::Unknown {
+            ui.plain(&format!("    Running: {}", facts.rom));
+        }
         ui.plain(&format!(
             "    Release: {} ({}, checksum OK)",
             file_name(&zip),
@@ -244,7 +260,7 @@ impl<'a> Installer<'a> {
 
         // ---- [5/6] install.ps1 "# 4. recovery + sideload" ------------------------------------
         ui.step(5, TOTAL_STEPS, "Recovery and sideload mode");
-        let (state, rec_kind) = self.enter_sideload(&adb, state)?;
+        let (state, rec_kind) = self.enter_sideload(&adb, state, &mut facts, &release)?;
         debug_assert!(is(&state, "sideload"));
 
         // ---- [6/6] Gönderim ------------------------------------------------------------------
@@ -515,7 +531,13 @@ impl<'a> Installer<'a> {
     }
 
     /// install.ps1 "# 4. recovery + sideload": recovery'ye geçiş, recovery türünü bulma ve sideload'ı başlatma.
-    fn enter_sideload(&self, adb: &Adb, mut state: String) -> Result<(String, RecoveryKind)> {
+    fn enter_sideload(
+        &self,
+        adb: &Adb,
+        mut state: String,
+        facts: &mut PhoneFacts,
+        release: &ReleaseInfo,
+    ) -> Result<(String, RecoveryKind)> {
         let ui = self.ui;
 
         if !is(&state, "recovery") && !is(&state, "sideload") {
@@ -544,7 +566,15 @@ impl<'a> Installer<'a> {
                 "if [ -x /system/bin/skyward ]; then echo skyward; elif command -v twrp >/dev/null; then echo orangefox; else echo unknown; fi",
             ]);
             rec_kind = recovery_kind_from_probe(&probe);
+            // Ek: boot bölümünün başlığı ve /data durumu yalnızca recovery'nin root kabuğunda okunur.
+            dirty_flash::apply_recovery_probe(
+                &adb.lines(&["shell", dirty_flash::RECOVERY_PROBE]),
+                facts,
+            );
         }
+
+        // Ek: telefona bir şey gönderilmeden önceki son dirty flash kararı.
+        self.dirty_flash_gate(&dirty_flash::decide(facts, release))?;
 
         if !is(&state, "sideload") {
             ui.say(&format!(
@@ -612,6 +642,88 @@ impl<'a> Installer<'a> {
             }
         }
         Ok((state, rec_kind))
+    }
+
+    /// Ek: zip'ten okunan kernel seviyesi ve Android sürümü.
+    fn show_release_info(&self, release: &ReleaseInfo) {
+        let ui = self.ui;
+        match release.boot {
+            Some(b) => ui.plain(&format!("    Release kernel: {b}")),
+            None => {
+                ui.plain("    Release kernel: could not be read from the zip (no boot.img header)")
+            }
+        }
+        if let Some(a) = release.android {
+            let device = release.device.as_deref().unwrap_or("?");
+            ui.plain(&format!("    Release system: Android {a} for {device}"));
+        }
+    }
+
+    /// Ek: Android'deyken kurulu ROM'u okur. Recovery ve sideload modunda burada bir şey okunamaz.
+    fn read_android_facts(&self, adb: &Adb, state: &str) -> PhoneFacts {
+        if !is(state, "device") {
+            return PhoneFacts::default();
+        }
+        let facts =
+            dirty_flash::parse_android_probe(&adb.lines(&["shell", dirty_flash::ANDROID_PROBE]));
+        match facts.android {
+            Some(a) => self
+                .ui
+                .say(&format!("Installed ROM: {} (Android {a})", facts.rom)),
+            None => self
+                .ui
+                .yellow("    The installed ROM could not be read (getprop gave no answer)."),
+        }
+        facts
+    }
+
+    /// Ek: dirty flash kararını gösterir. "Format Data gerekli" ise durur (bayrakla yalnızca uyarır),
+    /// "bilinmiyor" ise Format Data'yı önerir ve onay ister. Bu uygulama hiçbir şeyi formatlamaz.
+    fn dirty_flash_gate(&self, verdict: &dirty_flash::Verdict) -> Result<()> {
+        let ui = self.ui;
+        match verdict.outcome {
+            Outcome::Supported => {
+                ui.say("Dirty flash check: OK, your apps and data are kept");
+                for r in &verdict.reasons {
+                    ui.plain(&format!("    {r}"));
+                }
+            }
+            Outcome::FormatRequired | Outcome::Unknown => {
+                let title = if verdict.outcome == Outcome::FormatRequired {
+                    "Dirty flash check: NOT POSSIBLE. Installing over this system would leave your data locked."
+                } else {
+                    "Dirty flash check: NOT CONFIRMED. Format Data is recommended before this install."
+                };
+                ui.blank();
+                ui.yellow(title);
+                for r in &verdict.reasons {
+                    ui.yellow(&format!("    {r}"));
+                }
+            }
+        }
+        for n in &verdict.notes {
+            ui.plain(&format!("    Note: {n}"));
+        }
+        let how = "Back up what you need, then in the recovery use Wipe > Factory reset (Skyward) or Format Data \
+                   (OrangeFox/TWRP), and run this app again. This app never formats or wipes anything.";
+        match verdict.outcome {
+            Outcome::Supported => Ok(()),
+            Outcome::FormatRequired if !self.opts.ignore_dirty_flash_check => fail(format!(
+                "Dirty flash is not possible on this phone. Nothing was sent to the phone. {how} \
+                 (If you are sure the check is wrong, --ignore-dirty-flash-check continues anyway.)"
+            )),
+            _ => {
+                ui.yellow(&format!("    {how}"));
+                if self
+                    .ui
+                    .confirm_enter("Continue without Format Data? Your data may be lost")
+                {
+                    Ok(())
+                } else {
+                    Err(AppError::Cancelled)
+                }
+            }
+        }
     }
 
     /// install.ps1: gönderim, sonuç kontrolleri ve OrangeFox'ta sideload ekranından çıkış.

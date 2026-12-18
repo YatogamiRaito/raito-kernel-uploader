@@ -3,6 +3,7 @@
 
 mod adb;
 mod checksum;
+mod dirty_flash;
 mod error;
 mod installer;
 mod platform;
@@ -70,6 +71,9 @@ struct InstallArgs {
     /// Plain output without colors
     #[arg(long)]
     no_color: bool,
+    /// Install even when the dirty flash check says the data would be locked (only if you know why)
+    #[arg(long)]
+    ignore_dirty_flash_check: bool,
 }
 
 /// install.ps1 kullanıcılarının alışkanlığı: `-Zip x.zip` / `-zip x.zip` -> `--zip x.zip`.
@@ -166,6 +170,7 @@ fn run_install(ui: &Ui, args: &InstallArgs, here: PathBuf) -> Result<(), AppErro
     let opts = installer::Options {
         zip,
         adb: args.adb.clone(),
+        ignore_dirty_flash_check: args.ignore_dirty_flash_check,
     };
     installer::Installer::new(ui, platform::current(), here, opts).run()
 }

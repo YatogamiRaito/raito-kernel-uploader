@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -26,6 +27,8 @@ case "$1" in
       "dumpsys battery") echo "  level: 80";;
       cat*capacity) echo 80;;
       if*) cat "$D/recovery_kind";;
+      "for p in "*) cat "$D/android_probe" 2>/dev/null;;
+      "b=/dev/block/"*) cat "$D/recovery_probe" 2>/dev/null;;
       "twrp sideload; echo rc=\$?") echo sideload > "$D/state"; echo "rc=0";;
     esac;;
   reboot) echo "$2" > "$D/state";;
@@ -54,16 +57,57 @@ impl Fixture {
         fs::write(dir.join("bootloader"), bootloader).unwrap();
         fs::write(dir.join("recovery_kind"), recovery_kind).unwrap();
 
-        // Küçük ama gerçek bir zip başlığı taşıyan dosya ve doğru .sha256'sı.
-        let zip = dir.join("S20FE-OneUI9-test.zip");
-        fs::write(&zip, b"PK\x03\x04 test payload").unwrap();
-        let hash = sha256_hex(&zip);
+        // Varsayılan telefon: Raito ROM, kernel seviyesi sürümünkiyle aynı (2026-09), /data dolu.
         fs::write(
-            dir.join("S20FE-OneUI9-test.zip.sha256"),
+            dir.join("android_probe"),
+            "ro.unica.version=3.2.1-raito\nro.unica.device=r8q\nro.build.version.release=17\nraito_props=1\n",
+        )
+        .unwrap();
+
+        // Gerçek bir zip: kökünde boot.img (başlık v2, Android 16.0.0, 2026-09) ve OTA metadata'sı.
+        let zip = dir.join("S20FE-OneUI9-test.zip");
+        let f = Fixture { dir, zip, adb };
+        f.set_recovery(2026, 9, "used");
+        f.write_zip(Some((2026, 9)));
+        f
+    }
+
+    /// Zip'i yeniden yazar ve .sha256'sını günceller. `None`: boot.img'siz zip.
+    fn write_zip(&self, boot_patch: Option<(u32, u32)>) {
+        let mut w = zip::ZipWriter::new(fs::File::create(&self.zip).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        if let Some((y, m)) = boot_patch {
+            w.start_file("boot.img", opts).unwrap();
+            w.write_all(&boot_header(y, m)).unwrap();
+            w.write_all(&[0u8; 4096]).unwrap();
+        }
+        w.start_file("META-INF/com/android/metadata", opts).unwrap();
+        w.write_all(b"ota-type=BLOCK\npost-sdk-level=17\npre-device=r8q\n")
+            .unwrap();
+        w.finish().unwrap();
+        let hash = sha256_hex(&self.zip);
+        fs::write(
+            self.dir.join("S20FE-OneUI9-test.zip.sha256"),
             format!("{hash}  S20FE-OneUI9-test.zip\n"),
         )
         .unwrap();
-        Fixture { dir, zip, adb }
+    }
+
+    /// Recovery'de okunan boot bölümü başlığı ve /data durumu.
+    fn set_recovery(&self, year: u32, month: u32, data: &str) {
+        let hex: String = boot_header(year, month)
+            .iter()
+            .map(|b| format!("{b:02x} "))
+            .collect();
+        fs::write(
+            self.dir.join("recovery_probe"),
+            format!("boot={hex}\ndata={data}\n"),
+        )
+        .unwrap();
+    }
+
+    fn set_android(&self, probe: &str) {
+        fs::write(self.dir.join("android_probe"), probe).unwrap();
     }
 
     fn run(&self, extra: &[&str]) -> Output {
@@ -94,6 +138,17 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
+}
+
+/// boot.img başlığı v2: Android 16.0.0 ve verilen güvenlik yaması seviyesi.
+fn boot_header(year: u32, month: u32) -> Vec<u8> {
+    let os = (16u32 << 14) << 11;
+    let v = os | ((year - 2000) << 4) | month;
+    let mut h = vec![0u8; 64];
+    h[..8].copy_from_slice(b"ANDROID!");
+    h[40..44].copy_from_slice(&2u32.to_le_bytes());
+    h[44..48].copy_from_slice(&v.to_le_bytes());
+    h
 }
 
 fn sha256_hex(path: &Path) -> String {
@@ -139,13 +194,22 @@ fn android_to_skyward_happy_path() {
         .collect();
     // Uygulama yolu canonicalize eder (macOS: /var -> /private/var), beklenen yol da öyle olmalı.
     let zip = std::fs::canonicalize(&f.zip).unwrap().display().to_string();
-    let expected_start = [
-        "get-state",
-        "shell getprop ro.boot.bootloader",
-        "reboot recovery",
-        "get-state",
-    ];
-    assert_eq!(&log[..4], &expected_start, "{log:?}");
+    assert_eq!(log[0], "get-state", "{log:?}");
+    assert_eq!(log[1], "shell getprop ro.boot.bootloader", "{log:?}");
+    assert!(log[2].starts_with("shell for p in "), "{log:?}");
+    assert_eq!(log[3], "reboot recovery", "{log:?}");
+    assert_eq!(log[4], "get-state", "{log:?}");
+    assert!(text.contains("Dirty flash check: OK"), "{text}");
+    // Kernel seviyesi, sideload başlamadan önce okunur.
+    let probe = log
+        .iter()
+        .position(|l| l.starts_with("shell b=/dev/block/"))
+        .expect("recovery probe");
+    let sideload = log
+        .iter()
+        .position(|l| l == "shell twrp sideload; echo rc=$?")
+        .unwrap();
+    assert!(probe < sideload, "{log:?}");
     assert!(
         log.iter()
             .any(|l| l.starts_with("shell if [ -x /system/bin/skyward ]"))
@@ -265,8 +329,104 @@ fn more_than_one_device_is_refused() {
 fn not_a_zip_is_refused() {
     let f = Fixture::new("notzip", "device", "G780GXXSFEYC1", "skyward");
     fs::write(&f.zip, b"this is not a zip").unwrap();
+    let hash = sha256_hex(&f.zip);
+    fs::write(
+        f.dir.join("S20FE-OneUI9-test.zip.sha256"),
+        format!("{hash}  S20FE-OneUI9-test.zip\n"),
+    )
+    .unwrap();
     let out = f.run(&[]);
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(1));
     assert!(text.contains("is not a zip file"), "{text}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dirty flash kontrolü
+// ---------------------------------------------------------------------------------------------
+
+fn sent_anything(f: &Fixture) -> bool {
+    f.log()
+        .iter()
+        .any(|l| l.starts_with("sideload") || l.starts_with("shell twrp sideload"))
+}
+
+#[test]
+fn stock_one_ui_stops_before_reboot() {
+    let f = Fixture::new("stock", "device", "G780GXXSFEYC1", "skyward");
+    f.set_android(
+        "ro.unica.version=\nro.build.version.release=13\nro.build.version.oneui=50101\nro.build.display.id=TP1A.G780GXXSFEYC1\nraito_props=0\n",
+    );
+    let out = f.run(&[]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("Dirty flash check: NOT POSSIBLE"), "{text}");
+    assert!(
+        text.contains("ERROR: Dirty flash is not possible"),
+        "{text}"
+    );
+    assert!(!f.log().iter().any(|l| l.starts_with("reboot")));
+}
+
+#[test]
+fn un1ca_with_newer_kernel_stops_in_recovery() {
+    let f = Fixture::new("un1ca-oct", "device", "G780GXXSFEYC1", "skyward");
+    f.set_android(
+        "ro.unica.version=3.2.1-9f8add9e\nro.unica.device=r8q\nro.build.version.release=16\nro.build.version.oneui=80000\nraito_props=0\n",
+    );
+    f.set_recovery(2026, 10, "used");
+    let out = f.run(&[]);
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("security patch level 2026-10"), "{text}");
+    assert!(!sent_anything(&f), "{:?}", f.log());
+}
+
+#[test]
+fn un1ca_same_level_recommends_format() {
+    let f = Fixture::new("un1ca-sep", "device", "G780GXXSFEYC1", "skyward");
+    f.set_android(
+        "ro.unica.version=3.2.1-9f8add9e\nro.unica.device=r8q\nro.build.version.release=16\nraito_props=0\n",
+    );
+    let out = f.run(&[]);
+    let text = stdout(&out);
+    // Etkileşimsiz çalıştırmada onay soruları sorulmadan geçilir; uyarı yine de yazılır.
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("Dirty flash check: NOT CONFIRMED"), "{text}");
+    assert!(text.contains("has not been tested"), "{text}");
+}
+
+#[test]
+fn formatted_data_is_a_clean_install() {
+    let f = Fixture::new("clean", "recovery", "G780GXXSFEYC1", "skyward");
+    f.set_recovery(2027, 1, "empty");
+    let out = f.run(&[]);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("this is a clean install"), "{text}");
+}
+
+#[test]
+fn ignore_flag_continues_with_a_warning() {
+    let f = Fixture::new("ignore", "device", "G780GXXSFEYC1", "skyward");
+    f.set_recovery(2026, 12, "used");
+    let out = f.run(&["--ignore-dirty-flash-check"]);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("Dirty flash check: NOT POSSIBLE"), "{text}");
+    assert!(sent_anything(&f));
+}
+
+#[test]
+fn zip_without_boot_image_is_not_compared() {
+    let f = Fixture::new("noboot", "device", "G780GXXSFEYC1", "skyward");
+    f.write_zip(None);
+    let out = f.run(&[]);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("Release kernel: could not be read"), "{text}");
+    assert!(
+        text.contains("could not be read, so it was not compared"),
+        "{text}"
+    );
 }

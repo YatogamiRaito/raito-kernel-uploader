@@ -27,6 +27,7 @@ raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip
 | `--adb PATH` | Use this adb instead of the one in PATH or the downloaded platform-tools. |
 | `--no-pause` | Do not wait for Enter before the window closes (double-click start on Windows). |
 | `--no-color` | Plain output. `NO_COLOR` is also honoured. |
+| `--ignore-dirty-flash-check` | Continue with a warning even when the dirty flash check says the data would be locked. |
 | `download-rom` | Reserved for downloading releases (not available yet, see the roadmap). |
 
 Every run writes a log to `logs/` next to the app (or to the user data folder when that is not writable). Attach it
@@ -57,8 +58,31 @@ to a GitHub issue when something goes wrong.
 - "No phone found" shows the USB diagnosis and lets you reconnect and retry instead of exiting at once.
 - Battery level (Android and recovery); below 30 % it warns and asks before continuing.
 - A summary and a single confirmation before the phone is touched.
+- Dirty flash check (see below) before anything is sent to the phone.
 - Administrator rights are reported (not needed).
 - On Windows a double-clicked window stays open at the end so the result can be read.
+
+## Dirty flash check
+
+Installing over the current system keeps the apps and data only when all of these hold:
+
+| Condition | Why | How it is read |
+|---|---|---|
+| Same phone: SM-G780G or SM-G781B | The ROM is built for these two models only | `ro.boot.bootloader` (the ROM package also checks `ro.boot.em.model`) |
+| The kernel's security level does not go down | Keymaster refuses a lower `os_version` / `os_patch_level` after it has seen a higher one, and the data cannot be unlocked (s20fe-kernel `build.sh`, `README.r8q.md`) | Recovery: the first 64 bytes of the `boot` partition. Zip: the header of `boot.img` |
+| The installed ROM is Raito ROM or UN1CA built for the S20 FE (r8q) | Same vendor, fstab and encryption; from stock or any other ROM a factory reset is needed (s20fe-oneui9 README) | Android: `ro.unica.version`, `ro.unica.device`, Raito props and files; recovery: `/cache/recovery/last_raito-repair.txt` |
+| Android does not go back to an older version | Data of a newer Android cannot be used by an older one | `ro.build.version.release` against `post-sdk-level` in the zip's OTA metadata |
+
+Results:
+
+- **OK**: the phone runs Raito ROM and the kernel level does not go down, or the data partition is empty (formatted).
+- **Not possible**: stock One UI, another ROM, a newer Android version or a lower kernel level. The app stops before
+  anything is sent and explains why. `--ignore-dirty-flash-check` turns this into a warning.
+- **Not confirmed**: a UN1CA build that meets the conditions (installing over it has not been tested), or the phone
+  started in recovery or sideload mode so the installed ROM could not be read. The app recommends Format Data and
+  asks before continuing.
+
+The app only reads (`getprop`, file checks, the boot header); it never formats or wipes anything.
 
 ## Platforms
 
