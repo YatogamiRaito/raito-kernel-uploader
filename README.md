@@ -24,11 +24,10 @@ raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip
 | Option | What it does |
 |---|---|
 | `ZIP` / `--zip ZIP` | The release zip. Its `.sha256` must be next to it. |
-| `-y`, `--yes` | Do not ask for confirmations. The model question in sideload mode is still asked. |
+| `-y`, `--yes` | Do not ask for confirmations. The model and the installed ROM are still asked when they cannot be read. |
 | `--adb PATH` | Use this adb instead of the one in PATH or the downloaded platform-tools. |
 | `--no-pause` | Do not wait for Enter before the window closes (double-click start on Windows). |
 | `--no-color` | Plain output. `NO_COLOR` is also honoured. |
-| `--ignore-dirty-flash-check` | Continue with a warning even when the dirty flash check says the data would be locked. |
 | `gui` | Opens the window from a terminal, on Windows, Linux and macOS. Takes the same options; `--yes` has no effect there, because the window always asks. |
 | `download-rom` | Reserved for downloading releases (not available yet, see the roadmap). |
 
@@ -39,13 +38,12 @@ to a GitHub issue when something goes wrong.
 
 1. Finds adb in PATH, then in `platform-tools` next to the app; otherwise downloads Google's official platform-tools
    and unpacks it there.
-2. Shows the update warning (no Odin, no stock firmware, no Format Data, no wipe).
-3. Verifies the zip against `<zip>.sha256`.
-4. Reads the phone state. In Android or recovery it reads `ro.boot.bootloader` and accepts only G780G\* and G781B\*.
+2. Verifies the zip against `<zip>.sha256`.
+3. Reads the phone state. In Android or recovery it reads `ro.boot.bootloader` and accepts only G780G\* and G781B\*.
    In sideload mode it asks you to type the model (never "yes", because OrangeFox's Format Data also asks for "yes").
-5. Reboots to recovery when needed (waits up to 3 minutes), detects Skyward or OrangeFox/TWRP, starts sideload with
+4. Reboots to recovery when needed (waits up to 3 minutes), detects Skyward or OrangeFox/TWRP, starts sideload with
    `twrp sideload`, and waits for sideload mode (1 minute, then 3 more minutes with USB diagnosis every 30 seconds).
-6. Sends the zip with `adb sideload`. A non-zero exit code, or a transfer of a zip over 1 GB that ends in under 30
+5. Sends the zip with `adb sideload`. A non-zero exit code, or a transfer of a zip over 1 GB that ends in under 30
    seconds, stops with an error and never says "Done". On OrangeFox it leaves the sideload screen afterwards.
 
 ## Extra checks
@@ -60,43 +58,39 @@ to a GitHub issue when something goes wrong.
 - "No phone found" shows the USB diagnosis and lets you reconnect and retry instead of exiting at once.
 - Battery level (Android and recovery); below 30 % it warns and asks before continuing.
 - A summary and a single confirmation before the phone is touched.
-- Dirty flash check (see below) before anything is sent to the phone.
+- What the install needs first, stock firmware or Format Data (see below), before anything is sent to the phone. The
+  "no Format Data" text of `install.ps1` is shown only when Raito ROM is being updated.
 - Administrator rights are reported (not needed).
 - The window cannot be closed by accident while the phone restarts or the zip is being sent.
 - If the window cannot open (for example no OpenGL driver), the install continues in a console, which stays open at the
   end so the result can be read.
 
-## Dirty flash check
+## What is needed before the install
 
-Installing over the current system keeps the apps and data only when all of these hold:
-
-| Condition | Why | How it is read |
+| The phone has | Stock firmware / Odin | Format Data |
 |---|---|---|
-| Same phone: SM-G780G or SM-G781B | The ROM is built for these two models only | `ro.boot.bootloader` (the ROM package also checks `ro.boot.em.model`) |
-| The kernel's security level does not go down | Keymaster refuses a lower `os_version` / `os_patch_level` after it has seen a higher one, and the data cannot be unlocked (s20fe-kernel `build.sh`, `README.r8q.md`) | Recovery: the first 64 bytes of the `boot` partition. Zip: the header of `boot.img` |
-| The installed ROM is Raito ROM or UN1CA built for the S20 FE (r8q) | Same vendor, fstab and encryption; from stock or any other ROM a factory reset is needed (s20fe-oneui9 README) | Android: `ro.unica.version`, `ro.unica.device`, Raito props and files; recovery: `/cache/recovery/last_raito-repair.txt` |
-| Android does not go back to an older version | Data of a newer Android cannot be used by an older one | `ro.build.version.release` against `post-sdk-level` in the zip's OTA metadata |
+| Raito ROM (any release) | not needed | **not needed**, apps and data are kept |
+| UN1CA or another ROM | not needed | **needed first** |
+| Stock One UI | not reinstalled; Odin only for the recovery and vbmeta | **needed first** |
+| Firmware that is too old, whatever the ROM | **latest official firmware first** | needed first |
 
-Results:
+**Stock firmware.** The release zip does not contain the modem and bootloader, so it needs a phone with Android 13
+firmware: bootloader `G780GXXU3DVK5` or newer on the SM-G780G (4G), `G781BXXU4GVK6` or newer on the SM-G781B (5G). The app
+reads these limits from the zip's own `updater-script` and compares `ro.boot.bootloader` the same way as the zip does
+(`verify_no_downgrade`), but before the phone restarts instead of at the end with error E3003.
 
-- **OK**: the phone runs Raito ROM and the kernel level does not go down, or the data partition is empty (formatted).
-- **Not possible**: stock One UI, another ROM, a newer Android version or a lower kernel level. The app stops before
-  anything is sent and explains why. `--ignore-dirty-flash-check` turns this into a warning.
-- **Not confirmed**: a UN1CA build that meets the conditions (installing over it has not been tested), or the phone
-  started in recovery or sideload mode so the installed ROM could not be read. The app recommends Format Data and
-  asks before continuing.
+**Format Data.** Data is kept only when Raito ROM is installed over Raito ROM. The app recognises Raito ROM in the running
+Android by the release date in `ro.unica.version` (or `ro.raito.thermal_profiles` / `init.raito.repair.sh`). One case still needs
+Format Data: going back to an older release with a lower kernel level or Android version, because the phone's key storage
+refuses it. The level is read from the `boot` partition and from `boot.img` in the zip.
 
-Signature changes do not block a dirty flash. Android keeps the data of a system app whose signature changed
-(`ReconcilePackageUtils`: "System package … signature changed; retaining data."), so a ROM signed with another key
-needs no check.
+When the phone is connected in recovery or sideload mode, the installed ROM cannot be read. The app then asks: Raito ROM,
+Format Data already done, or another ROM. It does not guess, `--yes` does not skip the question, and "Format Data done" is
+refused when the data partition is not empty.
 
-Root is shown, not judged. In recovery the app lists `/data/adb/magisk`, `/data/adb/ksu` and `/data/adb/ap`, and each
-module in `/data/adb/modules` with its `disable`, `remove` and `zygisk` markers. Magisk and APatch stop running because
-the Raito kernel replaces them; modules that are turned on are named, with the Volume Down rescue from the Raito
-README. Whether a module stops the phone from booting cannot be known before the install.
-
-The app only reads (`getprop`, file checks, the boot header); it never formats or wipes anything, and it does not
-turn modules off.
+When something is needed first, the app stops, sends nothing and shows the steps. It only reads (`getprop`, file checks, the
+boot header); it never formats or wipes anything and does not turn root modules off. For an update it also lists root
+tools and modules in `/data/adb` that stay on the phone, with the Volume Down rescue from the Raito README.
 
 ## Platforms
 

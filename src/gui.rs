@@ -5,9 +5,9 @@
 //! Pencere telefona giden hiçbir komutu kendisi vermez.
 
 use crate::checksum;
-use crate::dirty_flash::{Outcome, Verdict};
 use crate::installer::{self, Installer, STEP_TITLES};
 use crate::platform::Platform;
+use crate::requirements::{Firmware, FormatData, Plan};
 use crate::ui::{Color, Fact, Frontend, Ui as Output, human_bytes};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::{Path, PathBuf};
@@ -21,7 +21,6 @@ const FIRST_PHONE_STEP: u8 = 5;
 pub struct Options {
     pub zip: Option<PathBuf>,
     pub adb: Option<PathBuf>,
-    pub ignore_dirty_flash_check: bool,
     /// Uygulamanın bulunduğu klasör.
     pub here: PathBuf,
 }
@@ -70,9 +69,18 @@ pub fn run(platform: &'static dyn Platform, opts: Options) -> Result<(), GuiErro
 // ---------------------------------------------------------------------------------------------
 
 enum Question {
-    Confirm { what: String, risky: bool },
-    Retry { what: String },
-    Choose { what: String, options: Vec<String> },
+    Confirm {
+        what: String,
+        risky: bool,
+    },
+    Retry {
+        what: String,
+    },
+    /// Seçenekler: (cevap, düğme yazısı).
+    Choose {
+        what: String,
+        options: Vec<(String, String)>,
+    },
 }
 
 enum Event {
@@ -80,7 +88,7 @@ enum Event {
     Step(u8),
     Progress(String, Option<f32>),
     Fact(Fact, String),
-    Verdict(Verdict),
+    Plan(Plan),
     /// Cevap `Sender`a yazılır; None: kullanıcı vazgeçti.
     Ask(Question, Sender<Option<String>>),
     Finished(Result<(), String>),
@@ -135,10 +143,13 @@ impl Frontend for Channel {
         .is_some()
     }
 
-    fn choose(&self, what: &str, options: &[&str]) -> Option<String> {
+    fn choose(&self, what: &str, options: &[(&str, &str)]) -> Option<String> {
         self.ask(Question::Choose {
             what: what.to_string(),
-            options: options.iter().map(|s| s.to_string()).collect(),
+            options: options
+                .iter()
+                .map(|(answer, label)| (answer.to_string(), label.to_string()))
+                .collect(),
         })
     }
 
@@ -154,8 +165,8 @@ impl Frontend for Channel {
         self.send(Event::Fact(fact, value.to_string()));
     }
 
-    fn verdict(&self, verdict: &Verdict) {
-        self.send(Event::Verdict(verdict.clone()));
+    fn plan(&self, plan: &Plan) {
+        self.send(Event::Plan(plan.clone()));
     }
 }
 
@@ -167,7 +178,7 @@ struct Run {
     lines: Vec<(String, Color)>,
     progress: Option<(String, Option<f32>)>,
     facts: Vec<(Fact, String)>,
-    verdict: Option<Verdict>,
+    plan: Option<Plan>,
     question: Option<(Question, Sender<Option<String>>)>,
     result: Option<Result<(), String>>,
 }
@@ -181,7 +192,7 @@ impl Run {
             lines: Vec::new(),
             progress: None,
             facts: Vec::new(),
-            verdict: None,
+            plan: None,
             question: None,
             result: None,
         }
@@ -204,7 +215,6 @@ impl Run {
         let install = installer::Options {
             zip,
             adb: opts.adb.clone(),
-            ignore_dirty_flash_check: opts.ignore_dirty_flash_check,
         };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -257,7 +267,7 @@ impl Run {
                 Some(entry) => entry.1 = value,
                 None => self.facts.push((fact, value)),
             },
-            Event::Verdict(v) => self.verdict = Some(v),
+            Event::Plan(p) => self.plan = Some(p),
             Event::Ask(question, reply) => self.question = Some((question, reply)),
             Event::Finished(result) => self.finish(result),
         }
@@ -460,7 +470,7 @@ impl App {
         for (color, text) in [
             (
                 c.text,
-                "Updating from an earlier release keeps your apps and files. This app never formats or wipes anything.",
+                "Updating Raito ROM keeps your apps and files. This app never formats or wipes anything.",
             ),
             (
                 c.text,
@@ -468,7 +478,7 @@ impl App {
             ),
             (
                 c.warn,
-                "Coming from stock or another ROM, back up first: that install needs a factory reset in the recovery.",
+                "Coming from UN1CA, stock or another ROM, back up first: that install needs Format Data.",
             ),
         ] {
             ui.horizontal_wrapped(|ui| {
@@ -550,12 +560,12 @@ impl App {
                     ui.label(RichText::new(format!("Choose {what}.")).size(16.0));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        for option in options {
-                            if ui.button(format!("SM-{option}")).clicked() {
-                                answer = Some(Some(option.clone()));
+                        for (value, label) in options {
+                            if ui.button(label).clicked() {
+                                answer = Some(Some(value.clone()));
                             }
                         }
-                        if ui.button("Another model").clicked() {
+                        if ui.button("Cancel").clicked() {
                             answer = Some(None);
                         }
                     });
@@ -573,7 +583,8 @@ impl App {
                     ui.label(RichText::new("The release was sent").size(18.0).color(c.ok));
                     ui.label(
                         "Check on the phone that the install ended without errors, then restart into the system \
-                         (Reboot > System). The first start can take a few minutes.",
+                         (Reboot > System). The first start can take several minutes: do not turn the phone off while the \
+                         Samsung logo is shown.",
                     );
                 }
                 Err(message) => {
@@ -653,8 +664,8 @@ impl App {
         });
         ui.add_space(12.0);
 
-        if let Some(v) = &run.verdict {
-            verdict_card(ui, v);
+        if let Some(plan) = &run.plan {
+            plan_card(ui, plan);
             ui.add_space(12.0);
         }
 
@@ -793,33 +804,51 @@ fn zip_for_dropped(path: PathBuf) -> PathBuf {
     path
 }
 
-fn verdict_card(ui: &mut egui::Ui, v: &Verdict) {
+/// "Ne gerekiyor?" kartı: stok firmware ve Format Data, her biri kendi satırında.
+fn plan_card(ui: &mut egui::Ui, plan: &Plan) {
     let c = Palette::of(ui);
-    let (color, title) = match v.outcome {
-        Outcome::Supported => (c.ok, "Your apps and data are kept"),
-        Outcome::FormatRequired => (c.error, "Your data would be locked after this install"),
-        Outcome::Unknown => (
-            c.warn,
-            "Not confirmed that your data is kept: Format Data is recommended",
+    let firmware = match &plan.firmware {
+        Firmware::Ok { current } => (c.ok, format!("Not needed ({current} is new enough)")),
+        Firmware::TooOld { current, min } => (
+            c.error,
+            format!("Needed first ({current} is older than {min})"),
         ),
+        Firmware::NotChecked { .. } => (c.muted, "Could not be checked here".to_string()),
     };
+    let format = match plan.format {
+        FormatData::NotNeeded => (c.ok, "Not needed, your apps and data are kept"),
+        FormatData::Done => (c.ok, "Done, this is a clean install"),
+        FormatData::Required => (c.error, "Needed first, your data cannot be kept"),
+        FormatData::Ask => (c.muted, "Not known yet"),
+    };
+    let border = if plan.blocked() { c.error } else { c.ok };
     egui::Frame::new()
         .fill(c.card)
-        .stroke(Stroke::new(1.0, color))
+        .stroke(Stroke::new(1.0, border))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).size(16.0).color(color));
-            for reason in &v.reasons {
+            egui::Grid::new("plan").num_columns(2).show(ui, |ui| {
+                for (label, (color, value)) in [
+                    ("Stock firmware", firmware),
+                    ("Format Data", (format.0, format.1.to_string())),
+                ] {
+                    ui.label(RichText::new(label).color(c.muted));
+                    ui.label(RichText::new(value).size(15.0).color(color));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(4.0);
+            for reason in &plan.reasons {
                 ui.label(reason);
             }
             // Uzun modül listesi günlüğü ekrandan itmesin; notların tamamı günlükte de var.
-            if !v.notes.is_empty() {
-                egui::CollapsingHeader::new(format!("Notes ({})", v.notes.len()))
-                    .default_open(v.notes.len() == 1)
+            if !plan.notes.is_empty() {
+                egui::CollapsingHeader::new(format!("Notes ({})", plan.notes.len()))
+                    .default_open(plan.notes.len() == 1)
                     .show(ui, |ui| {
-                        for note in &v.notes {
+                        for note in &plan.notes {
                             ui.label(RichText::new(note).color(c.muted));
                         }
                     });
@@ -1104,7 +1133,7 @@ mod tests {
         let (tx, mut run) = run();
         let (reply, answer) = mpsc::channel();
         let question = Question::Confirm {
-            what: "Continue without Format Data?".into(),
+            what: "Continue with a low battery?".into(),
             risky: true,
         };
         tx.send(Event::Step(5)).unwrap();
@@ -1134,7 +1163,7 @@ mod tests {
         drop(rx); // pencere kapandı
         assert!(!channel.confirm("The phone will restart into the recovery now.", false));
         assert!(!channel.retry("Connect the phone"));
-        assert_eq!(channel.choose("the model", &["G780G"]), None);
+        assert_eq!(channel.choose("the model", &[("G780G", "4G")]), None);
     }
 
     #[test]
@@ -1144,7 +1173,9 @@ mod tests {
             events,
             ctx: egui::Context::default(),
         };
-        let worker = std::thread::spawn(move || channel.choose("the model", &["G780G", "G781B"]));
+        let worker = std::thread::spawn(move || {
+            channel.choose("the model", &[("G780G", "4G"), ("G781B", "5G")])
+        });
         let mut run = Run::new(rx, None);
         while run.question.is_none() {
             run.poll();

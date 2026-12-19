@@ -6,9 +6,11 @@
 
 use crate::adb::Adb;
 use crate::checksum;
-use crate::dirty_flash::{self, Outcome, PhoneFacts, ReleaseInfo};
 use crate::error::{AppError, Result, fail};
 use crate::platform::Platform;
+use crate::requirements::{
+    self, Answer, Firmware, FormatData, InstalledRom, PhoneFacts, Plan, ReleaseInfo,
+};
 use crate::tools;
 use crate::ui::{Fact, Throttle, Ui, human_bytes};
 use crate::usb;
@@ -34,8 +36,6 @@ const LOW_BATTERY_PERCENT: u8 = 30;
 pub struct Options {
     pub zip: PathBuf,
     pub adb: Option<PathBuf>,
-    /// Ek: dirty flash kontrolü "Format Data gerekli" derse durmak yerine yalnızca uyar.
-    pub ignore_dirty_flash_check: bool,
 }
 
 pub struct Installer<'a> {
@@ -228,41 +228,39 @@ impl<'a> Installer<'a> {
             }
         }
 
-        // install.ps1: güncelleme uyarısı (birebir metin)
-        ui.blank();
-        ui.green("Updating from an earlier release of this ROM: you need nothing else. No Odin, no stock firmware,");
-        ui.green("no Format Data, no wipe. Your apps and files are kept. This script never formats or wipes anything.");
-        ui.yellow("A factory reset / Format Data in the recovery (Skyward: Wipe > Factory reset) erases the whole phone; it is only");
-        ui.yellow("for the first install from stock or another ROM. Do not use it to update.");
-        ui.blank();
-
         // ---- [3/6] install.ps1 "# 2. zip + checksum" -----------------------------------------
         self.step(3);
         self.verify_checksum(&zip, &sha_file, &expected)?;
-        // Ek: dirty flash kontrolü için zip'teki kernel seviyesi ve Android sürümü.
-        let release = dirty_flash::read_release_info(&zip);
+        // Ek: zip'teki kernel seviyesi, Android sürümü ve istediği en düşük firmware.
+        let release = requirements::read_release_info(&zip);
         self.show_release_info(&release);
 
         // ---- [4/6] install.ps1 "# 3. device" -------------------------------------------------
         self.step(4);
         let state = self.find_phone(&adb)?;
         ui.say(&format!("Phone state: {state}"));
-        let model = self.check_model(&adb, &state)?;
+        let (model, bootloader) = self.check_model(&adb, &state)?;
         ui.fact(Fact::Phone, &model);
-        self.check_battery(&adb, &state)?;
-        // Ek: kurulu ROM'u Android'deyken oku. Stok ya da başka bir ROM ise telefon yeniden başlatılmadan durulur;
-        // kernel seviyesi recovery'de okunur ve son karar sideload'dan hemen önce verilir.
-        let mut facts = self.read_android_facts(&adb, &state);
-        let early = dirty_flash::decide(&facts, &release);
-        if early.outcome == Outcome::FormatRequired {
-            self.dirty_flash_gate(&early)?;
+        // Ek: stok firmware gerekli mi ve kurulu ROM ne? İkisi de telefon yeniden başlatılmadan önce bilinir;
+        // /data ve kernel seviyesi recovery'de okunur ve son karar sideload'dan hemen önce verilir.
+        let firmware = requirements::check_firmware(bootloader.as_deref(), &release);
+        if let Firmware::Ok { current } = &firmware {
+            ui.say(&format!(
+                "Firmware OK: {current}, stock firmware is not needed"
+            ));
         }
+        let mut facts = self.read_android_facts(&adb, &state);
+        let early = requirements::decide(&facts, &release, firmware.clone(), None);
+        if early.blocked() {
+            return self.show_plan(&early, &facts, &model);
+        }
+        self.check_battery(&adb, &state)?;
 
         // Ek: telefona dokunmadan önce özet ve tek onay noktası.
         let zip_bytes = fs::metadata(&zip).map(|m| m.len()).unwrap_or(0);
         ui.blank();
         ui.plain(&format!("    Phone:   {model} ({state})"));
-        if facts.rom != dirty_flash::InstalledRom::Unknown {
+        if facts.rom != InstalledRom::Unknown {
             ui.plain(&format!("    Running: {}", facts.rom));
         }
         ui.plain(&format!(
@@ -281,7 +279,10 @@ impl<'a> Installer<'a> {
 
         // ---- [5/6] install.ps1 "# 4. recovery + sideload" ------------------------------------
         self.step(5);
-        let (state, rec_kind) = self.enter_sideload(&adb, state, &mut facts, &release)?;
+        let (state, rec_kind) = self.enter_recovery(&adb, state, &mut facts)?;
+        // Ek: telefona bir şey gönderilmeden önceki son karar.
+        self.confirm_plan(&facts, &release, firmware, &model)?;
+        let state = self.enter_sideload(&adb, state, rec_kind)?;
         debug_assert!(is(&state, "sideload"));
 
         // ---- [6/6] Gönderim ------------------------------------------------------------------
@@ -495,7 +496,8 @@ impl<'a> Installer<'a> {
 
     /// install.ps1: model kontrolü (bootloader sürümü ya da sideload'da kullanıcı onayı).
     /// Tüm S20 FE Snapdragon modelleri r8q diye geçer; gerçek modeli bootloader sürümü söyler.
-    fn check_model(&self, adb: &Adb, state: &str) -> Result<String> {
+    /// Modeli ve okunabildiyse bootloader sürümünü döner.
+    fn check_model(&self, adb: &Adb, state: &str) -> Result<(String, Option<String>)> {
         let ui = self.ui;
         if is(state, "sideload") {
             ui.yellow("The phone is already in sideload mode, so its model cannot be read.");
@@ -503,7 +505,7 @@ impl<'a> Installer<'a> {
             let answer = ui
                 .choose(
                     "the model from the phone's label or Settings > About phone",
-                    &["G780G", "G781B"],
+                    &[("G780G", "SM-G780G (4G)"), ("G781B", "SM-G781B (5G)")],
                 )
                 .unwrap_or_default();
             let answer = normalize_model_answer(&answer);
@@ -513,7 +515,7 @@ impl<'a> Installer<'a> {
                 );
             }
             ui.say(&format!("Model confirmed by the user: SM-{answer}"));
-            Ok(format!("SM-{answer}"))
+            Ok((format!("SM-{answer}"), None))
         } else {
             let bootloader = adb.text(&["shell", "getprop ro.boot.bootloader"]);
             let Some(model) = model_from_bootloader(&bootloader) else {
@@ -522,7 +524,7 @@ impl<'a> Installer<'a> {
                 ));
             };
             ui.say(&format!("Model OK: {model} ({bootloader})"));
-            Ok(model.to_string())
+            Ok((model.to_string(), Some(bootloader)))
         }
     }
 
@@ -558,13 +560,12 @@ impl<'a> Installer<'a> {
         Ok(())
     }
 
-    /// install.ps1 "# 4. recovery + sideload": recovery'ye geçiş, recovery türünü bulma ve sideload'ı başlatma.
-    fn enter_sideload(
+    /// install.ps1 "# 4. recovery + sideload", ilk yarı: recovery'ye geçiş ve recovery türünü bulma.
+    fn enter_recovery(
         &self,
         adb: &Adb,
         mut state: String,
         facts: &mut PhoneFacts,
-        release: &ReleaseInfo,
     ) -> Result<(String, RecoveryKind)> {
         let ui = self.ui;
 
@@ -604,15 +605,22 @@ impl<'a> Installer<'a> {
                 ui.fact(Fact::Recovery, rec_kind.display_name());
             }
             // Ek: boot bölümünün başlığı ve /data durumu yalnızca recovery'nin root kabuğunda okunur.
-            dirty_flash::apply_recovery_probe(
-                &adb.lines(&["shell", dirty_flash::RECOVERY_PROBE]),
+            requirements::apply_recovery_probe(
+                &adb.lines(&["shell", requirements::RECOVERY_PROBE]),
                 facts,
             );
         }
+        Ok((state, rec_kind))
+    }
 
-        // Ek: telefona bir şey gönderilmeden önceki son dirty flash kararı.
-        self.dirty_flash_gate(&dirty_flash::decide(facts, release))?;
-
+    /// İkinci yarı: sideload modunu başlatma ve bekleme.
+    fn enter_sideload(
+        &self,
+        adb: &Adb,
+        mut state: String,
+        rec_kind: RecoveryKind,
+    ) -> Result<String> {
+        let ui = self.ui;
         if !is(&state, "sideload") {
             ui.say(&format!(
                 "Starting ADB sideload mode in {}",
@@ -678,7 +686,7 @@ impl<'a> Installer<'a> {
                 );
             }
         }
-        Ok((state, rec_kind))
+        Ok(state)
     }
 
     /// Ek: zip'ten okunan kernel seviyesi ve Android sürümü.
@@ -702,7 +710,7 @@ impl<'a> Installer<'a> {
             return PhoneFacts::default();
         }
         let facts =
-            dirty_flash::parse_android_probe(&adb.lines(&["shell", dirty_flash::ANDROID_PROBE]));
+            requirements::parse_android_probe(&adb.lines(&["shell", requirements::ANDROID_PROBE]));
         match facts.android {
             Some(a) => {
                 self.ui
@@ -717,54 +725,102 @@ impl<'a> Installer<'a> {
         facts
     }
 
-    /// Ek: dirty flash kararını gösterir. "Format Data gerekli" ise durur (bayrakla yalnızca uyarır),
-    /// "bilinmiyor" ise Format Data'yı önerir ve onay ister. Bu uygulama hiçbir şeyi formatlamaz.
-    fn dirty_flash_gate(&self, verdict: &dirty_flash::Verdict) -> Result<()> {
+    /// Ek: recovery'de okunanlarla son karar. Kurulu ROM okunamadıysa kullanıcıya sorulur; cevap alınamazsa durulur.
+    fn confirm_plan(
+        &self,
+        facts: &PhoneFacts,
+        release: &ReleaseInfo,
+        firmware: Firmware,
+        model: &str,
+    ) -> Result<()> {
         let ui = self.ui;
-        ui.verdict(verdict);
-        match verdict.outcome {
-            Outcome::Supported => {
-                ui.say("Dirty flash check: OK, your apps and data are kept");
-                for r in &verdict.reasons {
-                    ui.plain(&format!("    {r}"));
+        let mut plan = requirements::decide(facts, release, firmware.clone(), None);
+        if plan.format == FormatData::Ask {
+            ui.blank();
+            ui.yellow("The installed ROM cannot be read in this mode. Your data is kept only when the phone already runs Raito ROM.");
+            ui.plain("    RAITO:     Raito ROM is installed and you are updating it.");
+            ui.plain(
+                "    FORMATTED: you already did Format Data / Factory reset for this install.",
+            );
+            ui.plain("    OTHER:     another ROM is installed (stock One UI, UN1CA or any other).");
+            // "yes" sorulmaz (OrangeFox'un Format Data'sı da "yes" ister) ve `--yes` bu soruyu geçmez.
+            let typed = ui
+                .choose(
+                    "what is on the phone now",
+                    &[
+                        ("RAITO", "Raito ROM"),
+                        ("FORMATTED", "Nothing, I did Format Data"),
+                        ("OTHER", "Another ROM"),
+                    ],
+                )
+                .unwrap_or_default();
+            let answer = match typed.trim().to_ascii_uppercase().as_str() {
+                "RAITO" => Answer::Raito,
+                "FORMATTED" => Answer::Formatted,
+                "OTHER" => Answer::OtherRom,
+                _ => {
+                    return fail(
+                        "Not confirmed what is on the phone, so nothing was sent to it. Start the phone in Android with USB \
+                         debugging on and run this app again, so it can read the installed ROM itself.",
+                    );
                 }
-            }
-            Outcome::FormatRequired | Outcome::Unknown => {
-                let title = if verdict.outcome == Outcome::FormatRequired {
-                    "Dirty flash check: NOT POSSIBLE. Installing over this system would leave your data locked."
-                } else {
-                    "Dirty flash check: NOT CONFIRMED. Format Data is recommended before this install."
-                };
-                ui.blank();
-                ui.yellow(title);
-                for r in &verdict.reasons {
-                    ui.yellow(&format!("    {r}"));
-                }
-            }
+            };
+            plan = requirements::decide(facts, release, firmware, Some(answer));
         }
-        for n in &verdict.notes {
+        self.show_plan(&plan, facts, model)
+    }
+
+    /// Ek: ne gerektiğini gösterir; kullanıcının önce yapması gereken bir şey varsa adımlarıyla durur.
+    /// Bu uygulama hiçbir şeyi formatlamaz ve firmware kurmaz.
+    fn show_plan(&self, plan: &Plan, facts: &PhoneFacts, model: &str) -> Result<()> {
+        let ui = self.ui;
+        ui.plan(plan);
+        ui.blank();
+        let too_old = matches!(plan.firmware, Firmware::TooOld { .. });
+        let (title, ok) = match plan.format {
+            _ if too_old => ("Stock firmware: NEEDED FIRST", false),
+            FormatData::NotNeeded => ("Format Data: not needed, your apps and data are kept", true),
+            FormatData::Done => ("Format Data: done, this is a clean install", true),
+            FormatData::Required | FormatData::Ask => ("Format Data: NEEDED FIRST", false),
+        };
+        if ok {
+            ui.say(title);
+        } else {
+            ui.yellow(title);
+        }
+        for r in &plan.reasons {
+            ui.plain(&format!("    {r}"));
+        }
+        for n in &plan.notes {
             ui.plain(&format!("    Note: {n}"));
         }
-        let how = "Back up what you need, then in the recovery use Wipe > Factory reset (Skyward) or Format Data \
-                   (OrangeFox/TWRP), and run this app again. This app never formats or wipes anything.";
-        match verdict.outcome {
-            Outcome::Supported => Ok(()),
-            Outcome::FormatRequired if !self.opts.ignore_dirty_flash_check => fail(format!(
-                "Dirty flash is not possible on this phone. Nothing was sent to the phone. {how} \
-                 (If you are sure the check is wrong, --ignore-dirty-flash-check continues anyway.)"
-            )),
-            _ => {
-                ui.yellow(&format!("    {how}"));
-                if self
-                    .ui
-                    .confirm_risky("Continue without Format Data? Your data may be lost.")
-                {
-                    Ok(())
-                } else {
-                    Err(AppError::Cancelled)
-                }
+        if ok {
+            if plan.format == FormatData::NotNeeded {
+                // install.ps1'deki uyarı. Başka bir ROM'dan gelene gösterilmez: onlara Format Data gerekir.
+                ui.yellow("    Do not use Factory reset / Format Data to update: it erases the whole phone.");
             }
+            return Ok(());
         }
+        let readme = "https://github.com/YatogamiRaito/s20fe-oneui9#installation";
+        if too_old {
+            return fail(format!(
+                "Nothing was sent to the phone. Back up everything, install the latest official Samsung firmware for {model} \
+                 (with Odin, or with Software update when the phone still runs stock One UI), then follow \
+                 'First-time install': {readme}"
+            ));
+        }
+        let format = "Back up everything to the PC (Format Data erases the internal storage too). In the recovery use Wipe > \
+                      Factory reset > Keep nothing (Skyward) or Wipe > Format Data (OrangeFox/TWRP), stay in the recovery and \
+                      run this app again.";
+        if matches!(facts.rom, InstalledRom::OneUi { .. }) {
+            return fail(format!(
+                "Nothing was sent to the phone. You do not have to reinstall stock, but the phone needs the recovery and \
+                 vbmeta first if it does not have them yet: {readme} . Then: {format}"
+            ));
+        }
+        fail(format!(
+            "Nothing was sent to the phone. Stock firmware is not needed. {format}"
+        ))
     }
 
     /// install.ps1: gönderim, sonuç kontrolleri ve OrangeFox'ta sideload ekranından çıkış.
@@ -825,7 +881,8 @@ impl<'a> Installer<'a> {
 
         ui.say("Done. Check on the phone that the install ended without errors (Skyward: the result page; OrangeFox: the end of");
         ui.plain("    the install log), then restart into the system (Skyward: Reboot > System; OrangeFox: Reboot > System).");
-        ui.plain("    The first start after an update can take a few minutes.");
+        ui.plain("    The first start can take several minutes. Do not turn the phone off while the Samsung logo is shown.");
+        ui.plain("    If it does not finish, see 'If the first boot does not finish' in the README before doing anything else.");
         Ok(())
     }
 }

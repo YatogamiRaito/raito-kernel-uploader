@@ -5,7 +5,7 @@
 //! pencere (gui.rs). Her satır ayrıca renksiz olarak log dosyasına yazılır; böylece kullanıcı bir GitHub
 //! issue'suna çıktının tamamını ekleyebilir.
 
-use crate::dirty_flash::Verdict;
+use crate::requirements::Plan;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -57,8 +57,9 @@ pub trait Frontend: Send + Sync {
         None
     }
 
-    /// `what` ile anlatılan şeyi ("the model from ...") seçeneklerden ister.
-    fn choose(&self, what: &str, options: &[&str]) -> Option<String>;
+    /// `what` ile anlatılan şeyi ("the model from ...") seçeneklerden ister. Her seçenek (cevap, düğme yazısı):
+    /// konsolda cevap yazılır, pencerede düğmeye basılır; ikisinde de cevap döner.
+    fn choose(&self, what: &str, options: &[(&str, &str)]) -> Option<String>;
 
     /// Kullanıcı `what`ı yaptıktan sonra yeniden denensin mi?
     fn retry(&self, what: &str) -> bool;
@@ -76,7 +77,8 @@ pub trait Frontend: Send + Sync {
 
     fn fact(&self, _fact: Fact, _value: &str) {}
 
-    fn verdict(&self, _verdict: &Verdict) {}
+    /// Kurulumdan önce ne gerektiği belli oldu.
+    fn plan(&self, _plan: &Plan) {}
 }
 
 /// Terminal çıktısı: renkler, aynı satırı güncelleyen ilerleme ve stdin'den cevap.
@@ -149,8 +151,9 @@ impl Frontend for Console {
         }
     }
 
-    fn choose(&self, what: &str, options: &[&str]) -> Option<String> {
-        self.read_line(&format!("Type {what} ({})", options.join(" or ")))
+    fn choose(&self, what: &str, options: &[(&str, &str)]) -> Option<String> {
+        let answers: Vec<&str> = options.iter().map(|(answer, _)| *answer).collect();
+        self.read_line(&format!("Type {what} ({})", answers.join(" or ")))
     }
 
     fn retry(&self, what: &str) -> bool {
@@ -227,10 +230,6 @@ impl Ui {
         self.line(text, Color::Yellow);
     }
 
-    pub fn green(&self, text: &str) {
-        self.line(text, Color::Green);
-    }
-
     pub fn blank(&self) {
         self.line("", Color::Plain);
     }
@@ -272,7 +271,7 @@ impl Ui {
         answer
     }
 
-    pub fn choose(&self, what: &str, options: &[&str]) -> Option<String> {
+    pub fn choose(&self, what: &str, options: &[(&str, &str)]) -> Option<String> {
         let answer = self.front.choose(what, options);
         self.log_answer(what, answer.as_deref());
         answer
@@ -311,8 +310,8 @@ impl Ui {
         self.front.fact(fact, value);
     }
 
-    pub fn verdict(&self, verdict: &Verdict) {
-        self.front.verdict(verdict);
+    pub fn plan(&self, plan: &Plan) {
+        self.front.plan(plan);
     }
 }
 

@@ -22,6 +22,11 @@ fn fake_adb() -> PathBuf {
     adb
 }
 
+/// Yayındaki zip'in firmware satırları (2026.12.18).
+const UPDATER_SCRIPT: &str = r#"is_substring("G780GXX", getprop("ro.boot.bootloader")) && verify_no_downgrade(getprop("ro.boot.bootloader"), "G780GXXU3DVK5") && abort("E3003: This package requires Android 13 firmware.");
+is_substring("G781BXX", getprop("ro.boot.bootloader")) && verify_no_downgrade(getprop("ro.boot.bootloader"), "G781BXXU4GVK6") && abort("E3003: This package requires Android 13 firmware.");
+"#;
+
 struct Fixture {
     dir: PathBuf,
     zip: PathBuf,
@@ -41,7 +46,7 @@ impl Fixture {
         // Varsayılan telefon: Raito ROM, kernel seviyesi sürümünkiyle aynı (2026-09), /data dolu.
         fs::write(
             dir.join("android_probe"),
-            "ro.unica.version=3.2.1-raito\nro.unica.device=r8q\nro.build.version.release=17\nraito_props=1\n",
+            "ro.unica.version=3.2.1-2026.12.15\nro.unica.device=r8q\nro.raito.thermal_profiles=1\nro.build.version.release=17\n",
         )
         .unwrap();
 
@@ -62,6 +67,9 @@ impl Fixture {
             w.write_all(&boot_header(y, m)).unwrap();
             w.write_all(&[0u8; 4096]).unwrap();
         }
+        w.start_file("META-INF/com/google/android/updater-script", opts)
+            .unwrap();
+        w.write_all(UPDATER_SCRIPT.as_bytes()).unwrap();
         w.start_file("META-INF/com/android/metadata", opts).unwrap();
         w.write_all(b"ota-type=BLOCK\npost-sdk-level=17\npre-device=r8q\n")
             .unwrap();
@@ -92,7 +100,12 @@ impl Fixture {
     }
 
     fn run(&self, extra: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
+        self.run_with_answers(extra, "")
+    }
+
+    /// `answers`: sorulara sırayla yazılacak satırlar. Boşsa stdin hemen biter (cevap yok).
+    fn run_with_answers(&self, extra: &[&str], answers: &str) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
             .arg("--adb")
             .arg(&self.adb)
             .arg("--no-color")
@@ -101,9 +114,14 @@ impl Fixture {
             .args(extra)
             .env("FAKE_ADB_DIR", &self.dir)
             .env("RAITO_UPLOADER_TIME_SCALE", "0.01")
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Uygulama soru sormadan durduysa boru kapalı olabilir; önemli değil.
+        let _ = child.stdin.take().unwrap().write_all(answers.as_bytes());
+        child.wait_with_output().unwrap()
     }
 
     fn log(&self) -> Vec<String> {
@@ -180,7 +198,11 @@ fn android_to_skyward_happy_path() {
     assert!(log[2].starts_with("shell for p in "), "{log:?}");
     assert_eq!(log[3], "reboot recovery", "{log:?}");
     assert_eq!(log[4], "get-state", "{log:?}");
-    assert!(text.contains("Dirty flash check: OK"), "{text}");
+    assert!(text.contains("Firmware OK: G780GXXSFEYC1"), "{text}");
+    assert!(
+        text.contains("Format Data: not needed, your apps and data are kept"),
+        "{text}"
+    );
     // Kernel seviyesi, sideload başlamadan önce okunur.
     let probe = log
         .iter()
@@ -201,8 +223,8 @@ fn android_to_skyward_happy_path() {
 
 #[test]
 fn orangefox_leaves_sideload_screen_after_install() {
-    let f = Fixture::new("fox", "recovery", "G781BXXU9FXA1", "orangefox");
-    let out = f.run(&[]);
+    let f = Fixture::new("fox", "recovery", "G781BXXU9HXA1", "orangefox");
+    let out = f.run_with_answers(&[], "raito\n");
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
     assert!(
@@ -265,7 +287,7 @@ fn missing_checksum_file_is_reported() {
 fn failed_transfer_never_says_done() {
     let f = Fixture::new("rc", "recovery", "G780GXXSFEYC1", "skyward");
     fs::write(f.dir.join("sideload_rc"), "1").unwrap();
-    let out = f.run(&[]);
+    let out = f.run_with_answers(&[], "RAITO\n");
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -323,79 +345,140 @@ fn not_a_zip_is_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Dirty flash kontrolü
+// Stok firmware ve Format Data gerekli mi?
 // ---------------------------------------------------------------------------------------------
 
-fn sent_anything(f: &Fixture) -> bool {
-    f.log()
-        .iter()
-        .any(|l| l.starts_with("sideload") || l.starts_with("shell twrp sideload"))
+const UN1CA: &str = "ro.unica.version=4.1.0-1a2b3c4d\nro.unica.device=r8q\nro.build.version.release=16\nro.build.version.oneui=80500\n";
+const STOCK: &str = "ro.unica.version=\nro.build.version.release=13\nro.build.version.oneui=50101\nro.build.display.id=TP1A.G780GXXSFEYC1\n";
+
+/// Durdu, gerekçesi yazıldı ve telefona hiçbir şey gönderilmedi.
+fn assert_stopped(f: &Fixture, out: &Output, expected: &str) {
+    let text = stdout(out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains(expected), "{expected}\n{text}");
+    assert!(text.contains("othing was sent to"), "{text}");
+    assert!(!text.contains("==> Done."), "{text}");
+    let sent = |l: &String| l.starts_with("sideload") || l.starts_with("shell twrp sideload");
+    assert!(!f.log().iter().any(sent), "{:?}", f.log());
+}
+
+fn rebooted(f: &Fixture) -> bool {
+    f.log().iter().any(|l| l.starts_with("reboot"))
 }
 
 #[test]
-fn stock_one_ui_stops_before_reboot() {
-    let f = Fixture::new("stock", "device", "G780GXXSFEYC1", "skyward");
+fn every_other_rom_stops_before_the_reboot() {
+    for (name, bootloader, probe) in [
+        ("un1ca-4g", "G780GXXSHEYJ1", UN1CA),
+        ("un1ca-5g", "G781BXXU9HXA1", UN1CA),
+        ("stock", "G780GXXSFEYC1", STOCK),
+    ] {
+        let f = Fixture::new(name, "device", bootloader, "skyward");
+        f.set_android(probe);
+        let out = f.run(&["--yes"]);
+        assert_stopped(&f, &out, "Format Data: NEEDED FIRST");
+        assert!(!rebooted(&f), "{name}");
+        // UN1CA'dan gelene "Format Data gerekmez" metni gösterilmez, stok da istenmez.
+        let text = stdout(&out);
+        assert!(!text.contains("not needed, your apps"), "{text}");
+        assert!(
+            text.contains("Stock firmware is not needed")
+                || text.contains("You do not have to reinstall stock"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn old_firmware_stops_on_both_models() {
+    for (name, state, bootloader, min) in [
+        ("fw-4g", "device", "G780GXXU3CVC3", "G780GXXU3DVK5"),
+        ("fw-5g", "device", "G781BXXU4FVC2", "G781BXXU4GVK6"),
+        ("fw-4g-rec", "recovery", "G780GXXS2BUL1", "G780GXXU3DVK5"),
+        ("fw-5g-rec", "recovery", "G781BXXU1ATJ5", "G781BXXU4GVK6"),
+    ] {
+        // Raito kurulu olsa da, /data boş olsa da firmware şartı geçerli.
+        let f = Fixture::new(name, state, bootloader, "skyward");
+        f.set_recovery(2026, 9, "empty");
+        let out = f.run(&["--yes"]);
+        assert_stopped(&f, &out, "Stock firmware: NEEDED FIRST");
+        assert!(stdout(&out).contains(&format!(
+            "({bootloader}) is older than this release needs ({min})"
+        )));
+        assert!(!rebooted(&f), "{name}");
+    }
+}
+
+#[test]
+fn first_raito_releases_are_updated_without_format() {
+    let f = Fixture::new("raito-1207", "device", "G780GXXSFEYC1", "orangefox");
     f.set_android(
-        "ro.unica.version=\nro.build.version.release=13\nro.build.version.oneui=50101\nro.build.display.id=TP1A.G780GXXSFEYC1\nraito_props=0\n",
+        "ro.unica.version=3.2.1-2026.12.07\nro.unica.device=r8q\nro.raito.thermal_profiles=\nro.build.version.release=17\n",
     );
     let out = f.run(&[]);
     let text = stdout(&out);
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("Dirty flash check: NOT POSSIBLE"), "{text}");
-    assert!(
-        text.contains("ERROR: Dirty flash is not possible"),
-        "{text}"
-    );
-    assert!(!f.log().iter().any(|l| l.starts_with("reboot")));
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("Format Data: not needed"), "{text}");
 }
 
 #[test]
-fn un1ca_with_newer_kernel_stops_in_recovery() {
-    let f = Fixture::new("un1ca-oct", "device", "G780GXXSFEYC1", "skyward");
-    f.set_android(
-        "ro.unica.version=3.2.1-9f8add9e\nro.unica.device=r8q\nro.build.version.release=16\nro.build.version.oneui=80000\nraito_props=0\n",
-    );
+fn raito_with_a_newer_kernel_stops_in_recovery() {
+    let f = Fixture::new("kernel", "device", "G780GXXSFEYC1", "skyward");
     f.set_recovery(2026, 10, "used");
     let out = f.run(&[]);
-    let text = stdout(&out);
-    assert_eq!(out.status.code(), Some(1), "{text}");
-    assert!(text.contains("security patch level 2026-10"), "{text}");
-    assert!(!sent_anything(&f), "{:?}", f.log());
+    assert_stopped(&f, &out, "patch level 2026-10");
 }
 
 #[test]
-fn un1ca_same_level_recommends_format() {
-    let f = Fixture::new("un1ca-sep", "device", "G780GXXSFEYC1", "skyward");
-    f.set_android(
-        "ro.unica.version=3.2.1-9f8add9e\nro.unica.device=r8q\nro.build.version.release=16\nraito_props=0\n",
+fn unreadable_rom_needs_an_answer() {
+    let f = Fixture::new("ask", "recovery", "G781BXXU9HXA1", "skyward");
+    // Cevap yok, anlamsız cevap ve `--yes`: hiçbiri onay sayılmaz.
+    assert_stopped(&f, &f.run(&["--yes"]), "Not confirmed what is on the phone");
+    assert_stopped(
+        &f,
+        &f.run_with_answers(&[], "yes\n"),
+        "Not confirmed what is on the phone",
     );
-    let out = f.run(&[]);
-    let text = stdout(&out);
-    // Etkileşimsiz çalıştırmada onay soruları sorulmadan geçilir; uyarı yine de yazılır.
-    assert!(out.status.success(), "{text}");
-    assert!(text.contains("Dirty flash check: NOT CONFIRMED"), "{text}");
-    assert!(text.contains("has not been tested"), "{text}");
+    assert_stopped(
+        &f,
+        &f.run_with_answers(&[], "OTHER\n"),
+        "Format Data: NEEDED FIRST",
+    );
+    // /data dolu: "Format Data yaptım" cevabı doğru olamaz.
+    assert_stopped(
+        &f,
+        &f.run_with_answers(&[], "FORMATTED\n"),
+        "The data partition is not empty",
+    );
+    let out = f.run_with_answers(&[], "RAITO\n");
+    assert!(out.status.success(), "{}", stdout(&out));
 }
 
 #[test]
 fn formatted_data_is_a_clean_install() {
-    let f = Fixture::new("clean", "recovery", "G780GXXSFEYC1", "skyward");
+    let f = Fixture::new("clean", "recovery", "G780GXXSFEYC1", "orangefox");
     f.set_recovery(2027, 1, "empty");
     let out = f.run(&[]);
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("this is a clean install"), "{text}");
+    assert!(
+        text.contains("Format Data: done, this is a clean install"),
+        "{text}"
+    );
+    assert!(!text.contains("your apps and data are kept"), "{text}");
 }
 
 #[test]
-fn ignore_flag_continues_with_a_warning() {
-    let f = Fixture::new("ignore", "device", "G780GXXSFEYC1", "skyward");
-    f.set_recovery(2026, 12, "used");
-    let out = f.run(&["--ignore-dirty-flash-check"]);
+fn sideload_mode_asks_for_model_and_rom() {
+    let f = Fixture::new("side", "sideload", "", "");
+    let out = f.run_with_answers(&[], "SM-G781B\nFORMATTED\n");
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
-    assert!(text.contains("Dirty flash check: NOT POSSIBLE"), "{text}");
-    assert!(sent_anything(&f));
+    assert!(text.contains("cannot be read in sideload mode"), "{text}");
+
+    let f = Fixture::new("side-no", "sideload", "", "");
+    let out = f.run_with_answers(&[], "G780G\n");
+    assert_stopped(&f, &out, "Not confirmed what is on the phone");
 }
 
 #[test]

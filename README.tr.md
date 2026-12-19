@@ -36,6 +36,19 @@ Pencereyi terminalden açmak için: `raito-kernel-uploader gui` (Windows, Linux 
 Betikte olmayan her kontrol kodda `Ek:` yorumuyla işaretli. Kullanıcıya gösterilen İngilizce metinler betikten
 değiştirilmeden alındı; README ve XDA talimatları geçerli kalır.
 
+## Kurulumdan önce ne gerekir?
+
+| Telefonda ne var | Stok firmware / Odin | Format Data |
+|---|---|---|
+| Raito ROM (herhangi bir sürüm) | gerekmez | **gerekmez**, uygulamalar ve veriler kalır |
+| UN1CA veya başka bir ROM | gerekmez | **önce gerekir** |
+| Stok One UI | yeniden kurulmaz; Odin yalnız recovery ve vbmeta için | **önce gerekir** |
+| Çok eski firmware (ROM ne olursa olsun) | **önce güncel resmî firmware** | önce gerekir |
+
+En düşük bootloader sürümü: SM-G780G (4G) için `G780GXXU3DVK5`, SM-G781B (5G) için `G781BXXU4GVK6`. Sınırlar zip'in kendi
+`updater-script`'inden okunur. Telefon recovery ya da sideload modundayken kurulu ROM okunamaz; uygulama tahmin etmez, sorar.
+Önce yapılması gereken bir şey varsa telefona hiçbir şey göndermeden durur ve adımları gösterir.
+
 ## Geliştirme
 
 ```sh

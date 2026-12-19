@@ -3,11 +3,11 @@
 
 mod adb;
 mod checksum;
-mod dirty_flash;
 mod error;
 mod gui;
 mod installer;
 mod platform;
+mod requirements;
 mod rom;
 mod tools;
 mod ui;
@@ -63,7 +63,7 @@ struct InstallArgs {
         conflicts_with = "zip_positional"
     )]
     zip: Option<PathBuf>,
-    /// Do not ask for confirmations (the model question in sideload mode is still asked)
+    /// Do not ask for confirmations (the model and the installed ROM are still asked when they cannot be read)
     #[arg(short = 'y', long)]
     yes: bool,
     /// Use this adb instead of searching PATH or downloading platform-tools
@@ -75,9 +75,6 @@ struct InstallArgs {
     /// Plain output without colors
     #[arg(long)]
     no_color: bool,
-    /// Install even when the dirty flash check says the data would be locked (only if you know why)
-    #[arg(long)]
-    ignore_dirty_flash_check: bool,
 }
 
 /// install.ps1 kullanıcılarının alışkanlığı: `-Zip x.zip` / `-zip x.zip` -> `--zip x.zip`.
@@ -174,7 +171,6 @@ fn run_install(ui: &Ui, args: &InstallArgs, here: PathBuf) -> Result<(), AppErro
     let opts = installer::Options {
         zip,
         adb: args.adb.clone(),
-        ignore_dirty_flash_check: args.ignore_dirty_flash_check,
     };
     installer::Installer::new(ui, platform::current(), here, opts).run()
 }
@@ -208,7 +204,6 @@ fn run_gui(platform: &'static dyn Platform, args: &InstallArgs, here: &Path) -> 
         // Yanında tek bir sürüm zip'i varsa seçili gelir; kurulum yine düğmeyle başlar.
         zip: zip.or_else(|| (found.len() == 1).then(|| installer::strip_verbatim(found.remove(0)))),
         adb: args.adb.clone(),
-        ignore_dirty_flash_check: args.ignore_dirty_flash_check,
         here: here.to_path_buf(),
     };
     match gui::run(platform, opts) {
