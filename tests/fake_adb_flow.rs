@@ -557,7 +557,7 @@ fn status_finds_a_dirty_install_and_changes_nothing() {
 
 #[test]
 fn status_reads_the_recovery_too() {
-    // Bir kullanıcının ekranı: Skyward açık, /metadata bağlı değil, ROM kurulamıyor.
+    // Skyward bekliyor, /metadata bağlı değil (normal), önceki açılışta telefon donmuş.
     let f = Fixture::new("status-rec", "recovery", "G780GXXSHEYJ1", "skyward");
     fs::write(
         f.dir.join("recovery_status"),
@@ -570,9 +570,10 @@ fn status_reads_the_recovery_too() {
     let text = stdout(&out);
     assert!(out.status.success(), "{text}");
     assert!(text.contains("The phone is in Skyward"), "{text}");
-    assert!(text.contains("Health check: 2 problem(s) found"), "{text}");
+    assert!(text.contains("Health check: 1 problem(s) found"), "{text}");
+    assert!(!text.contains("The recovery has not mounted"), "{text}");
     assert!(
-        text.contains("[PROBLEM] The recovery has not mounted /metadata"),
+        text.contains("not mounted (Skyward mounts it when needed)"),
         "{text}"
     );
     assert!(

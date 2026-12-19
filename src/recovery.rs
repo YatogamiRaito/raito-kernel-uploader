@@ -3,9 +3,11 @@
 //! Hepsi tek bir `adb shell` çağrısıyla okunur (recovery'de adb root'tur); telefonda hiçbir şey değişmez.
 //!
 //! Dayanaklar:
-//! - Skyward, `/metadata` bağlı değilse güncellemenin durumunu okuyamaz ve super bölümüne yazmayı reddeder
-//!   ("Couldn't read the update's status"); verinin şifre anahtarı da `/metadata/vold/metadata_encryption`'dadır.
-//!   Recovery'nin bölüm tablosunda `/metadata` `first_stage_mount`'tur: init onu açılışta kendisi bağlar.
+//! - Recovery'de `/metadata`'nın bağlı olmaması normaldir: init recovery'de ilk aşama bağlamayı atlar ("First stage
+//!   mount skipped (recovery mode)"), Skyward da `/metadata`'yı yalnız gerektiğinde bağlar (bölümleri bağlarken,
+//!   kurarken, ayarlarda). A/B'siz r8q'da ROM zip'i kurulum betiğiyle kurulur ve güncellemenin durumunu hiç okumaz;
+//!   Skyward ekranındaki "Couldn't read the update's status" A/B güncellemesi içindir, kurulumu durdurmaz.
+//!   Verinin şifre anahtarı `/metadata/vold/metadata_encryption`'dadır; yalnız `/metadata` bağlıyken bakılabilir.
 //! - Skyward yarım kalan işleri `/cache/recovery/skyward-unfinished` (kurulum) ve `skyward-restoring` (geri yükleme)
 //!   işaretleriyle bilir; işin bittiğinde işaret silinir.
 //! - S20 FE çekirdeğinde `CONFIG_SEC_LOG_LAST_KMSG=y`: `/proc/last_kmsg` önceki açılışın çekirdek günlüğüdür.
@@ -157,30 +159,14 @@ pub fn diagnose(s: &RecoverySnapshot) -> Vec<Finding> {
     let skyward = s.kind == Some(RecoveryKind::Skyward);
     let name = kind_name(s);
 
-    if s.has_metadata && !s.metadata_mounted {
-        out.push(Finding::new(
-            Level::Error,
-            "The recovery has not mounted /metadata",
-            format!(
-                "The recovery mounts /metadata by itself as it starts; here it did not. {} Restart into the recovery \
-                 once (Reboot > Recovery). If it stays like this, save a log here and send it to the developer before formatting or \
-                 wiping anything: the log shows why it did not mount.",
-                if skyward {
-                    "Skyward then cannot read the update's status, so it refuses to write the system partitions (a ROM \
-                     install stops), and it cannot open the data: the data's key is on /metadata."
-                } else {
-                    "The data's key is on /metadata, so the data cannot be opened."
-                },
-            ),
-        ));
-    } else if s.data_key == Some(false) {
+    if s.data_key == Some(false) {
         out.push(Finding::new(
             Level::Warning,
             "The data has no encryption key on /metadata",
             "After Format Data or a factory reset this is normal until Android has started once: it makes the key then. \
              If Android had been used since, the key is missing and the data cannot be opened.",
         ));
-    } else if s.metadata_mounted && !s.data_mounted {
+    } else if !s.data_mounted {
         out.push(Finding::new(
             Level::Info,
             "The data is locked",
@@ -301,8 +287,10 @@ pub fn summary(s: &RecoverySnapshot) -> Vec<(&'static str, String)> {
             "/metadata",
             if s.metadata_mounted {
                 "mounted".into()
+            } else if s.has_metadata && s.kind == Some(RecoveryKind::Skyward) {
+                "not mounted (Skyward mounts it when needed)".into()
             } else if s.has_metadata {
-                "NOT mounted".into()
+                "not mounted".into()
             } else {
                 "none".into()
             },
@@ -387,8 +375,8 @@ skyward
     }
 
     #[test]
-    fn metadata_not_mounted_is_the_skyward_install_block() {
-        // Telegram'daki ekran: Skyward 0.6.1, data kilitli, /metadata bağlı değil.
+    fn metadata_not_mounted_is_normal_in_skyward() {
+        // Sağlam bir r8q'da bekleyen Skyward: init recovery'de /metadata'yı bağlamaz, Skyward gerektiğinde bağlar.
         let s = parse(&probe(
             "",
             "ls: /metadata/vold/metadata_encryption: No such file or directory",
@@ -398,18 +386,12 @@ skyward
         assert_eq!(s.kind, Some(RecoveryKind::Skyward));
         assert!(!s.metadata_mounted && !s.data_mounted && s.data_key.is_none());
         let f = diagnose(&s);
-        assert_eq!(
-            titles(&f),
-            vec![(Level::Error, "The recovery has not mounted /metadata")]
-        );
-        assert!(
-            f[0].detail
-                .contains("refuses to write the system partitions"),
-            "{}",
-            f[0].detail
-        );
-        assert!(f[0].detail.contains("before formatting"));
-        assert!(summary(&s).contains(&("/metadata", "NOT mounted".to_string())));
+        assert_eq!(titles(&f), vec![(Level::Info, "The data is locked")]);
+        assert_eq!(device::problems(&f), 0);
+        assert!(summary(&s).contains(&(
+            "/metadata",
+            "not mounted (Skyward mounts it when needed)".to_string()
+        )));
     }
 
     #[test]
