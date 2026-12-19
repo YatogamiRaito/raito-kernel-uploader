@@ -60,6 +60,10 @@ impl Fixture {
 
     /// Zip'i yeniden yazar ve .sha256'sını günceller. `None`: boot.img'siz zip.
     fn write_zip(&self, boot_patch: Option<(u32, u32)>) {
+        self.write_zip_with_script(boot_patch, UPDATER_SCRIPT);
+    }
+
+    fn write_zip_with_script(&self, boot_patch: Option<(u32, u32)>, script: &str) {
         let mut w = zip::ZipWriter::new(fs::File::create(&self.zip).unwrap());
         let opts = zip::write::SimpleFileOptions::default();
         if let Some((y, m)) = boot_patch {
@@ -69,7 +73,7 @@ impl Fixture {
         }
         w.start_file("META-INF/com/google/android/updater-script", opts)
             .unwrap();
-        w.write_all(UPDATER_SCRIPT.as_bytes()).unwrap();
+        w.write_all(script.as_bytes()).unwrap();
         w.start_file("META-INF/com/android/metadata", opts).unwrap();
         w.write_all(b"ota-type=BLOCK\npost-sdk-level=17\npre-device=r8q\n")
             .unwrap();
@@ -407,6 +411,19 @@ fn old_firmware_stops_on_both_models() {
         )));
         assert!(!rebooted(&f), "{name}");
     }
+}
+
+#[test]
+fn firmware_limit_comes_from_the_zip() {
+    // Koddaki yedek sınırdan (G780GXXU3DVK5) yeni bir şart: yalnızca zip okunuyorsa durulur.
+    let f = Fixture::new("fw-zip", "device", "G780GXXSFEYC1", "skyward");
+    f.write_zip_with_script(
+        Some((2026, 9)),
+        &UPDATER_SCRIPT.replace("G780GXXU3DVK5", "G780GXXUHEYJ1"),
+    );
+    let out = f.run(&[]);
+    assert_stopped(&f, &out, "older than this release needs (G780GXXUHEYJ1)");
+    assert!(!rebooted(&f));
 }
 
 #[test]
