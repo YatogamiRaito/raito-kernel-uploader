@@ -9,12 +9,11 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-/// target/<profil>/deps/<bu test> -> target/<profil>/examples/fake_adb
+/// target/<profil>/examples/fake_adb. Yol uygulamanın exe'sinden bulunur: testin kendi exe'si Cargo sürümüne göre
+/// target/<profil>/deps ya da target/<profil>/build/<paket>/<kimlik>/deps altında olabilir.
 fn fake_adb() -> PathBuf {
-    let test = std::env::current_exe().unwrap();
-    let adb = test
-        .ancestors()
-        .nth(2)
+    let adb = Path::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
+        .parent()
         .unwrap()
         .join("examples")
         .join(format!("fake_adb{}", std::env::consts::EXE_SUFFIX));
