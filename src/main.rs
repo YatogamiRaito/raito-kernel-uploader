@@ -9,6 +9,7 @@ mod error;
 mod gui;
 mod installer;
 mod platform;
+mod recovery;
 mod report;
 mod requirements;
 mod rom;
@@ -203,7 +204,7 @@ fn run_install(ui: &Ui, args: &InstallArgs, here: PathBuf) -> Result<(), AppErro
     installer::Installer::new(ui, platform::current(), here, opts).run()
 }
 
-/// `status`: bağlı telefonu okur ve sağlık kontrolünü yazar. Telefonda hiçbir şeyi değiştirmez.
+/// `status`: bağlı telefonu (Android ya da recovery) okur ve sağlık kontrolünü yazar. Telefonda hiçbir şeyi değiştirmez.
 fn run_status(
     ui: &Ui,
     platform: &dyn Platform,
@@ -211,9 +212,20 @@ fn run_status(
     here: &Path,
 ) -> Result<(), AppError> {
     let (adb, _, state) = one_phone(ui, platform, args, here)?;
+    if state == "recovery" {
+        let snapshot = recovery::parse(&adb.lines(&["shell", recovery::RECOVERY_STATUS_PROBE]));
+        if !snapshot.answered() {
+            return Err(AppError::Fail(
+                "The recovery did not answer. Open its main menu and try again.".into(),
+            ));
+        }
+        recovery::print(ui, &snapshot);
+        return Ok(());
+    }
     if state != "device" {
         return Err(AppError::Fail(format!(
-            "The phone is in '{state}' mode. The health check needs the phone started in Android with USB debugging on."
+            "The phone is in '{state}' mode. The health check needs the phone started in Android with USB debugging \
+             on, or in its recovery menu."
         )));
     }
     let snapshot = device::parse_snapshot(&adb.lines(&["shell", device::STATUS_PROBE]));

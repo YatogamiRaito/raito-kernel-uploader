@@ -3,9 +3,8 @@
 
 use crate::adb::Adb;
 use crate::device::{self, Finding, Snapshot};
-use crate::installer::{self, RecoveryKind};
 use crate::platform::Platform;
-use crate::requirements::{self, Firmware, ReleaseInfo};
+use crate::recovery::{self, RecoverySnapshot};
 use crate::tools;
 use crate::ui::{Color, Frontend, Ui};
 use crate::usb::{self, UsbVerdict};
@@ -33,10 +32,8 @@ pub enum PhoneView {
         findings: Vec<Finding>,
     },
     Recovery {
-        model: Option<&'static str>,
-        bootloader: String,
-        firmware: Firmware,
-        recovery: RecoveryKind,
+        snapshot: Box<RecoverySnapshot>,
+        findings: Vec<Finding>,
     },
     Sideload,
 }
@@ -174,7 +171,14 @@ impl Watcher {
                                 }
                             }
                         }
-                        [d] if d.state == "recovery" => read_recovery(&adb),
+                        [d] if d.state == "recovery" => {
+                            set(PhoneView::Reading);
+                            let view = read_recovery(&adb);
+                            if matches!(view, PhoneView::Offline) {
+                                again_at = Some(Instant::now() + Duration::from_secs(3));
+                            }
+                            view
+                        }
                         [d] if d.state == "sideload" => PhoneView::Sideload,
                         [d] if d.state == "unauthorized" => PhoneView::Unauthorized,
                         [d] if d.state.starts_with("no permissions") => PhoneView::NoPermission,
@@ -215,16 +219,14 @@ impl Watcher {
 }
 
 fn read_recovery(adb: &Adb) -> PhoneView {
-    let bootloader = adb.text(&["shell", "getprop ro.boot.bootloader"]);
-    let probe = adb.text(&[
-        "shell",
-        "if [ -x /system/bin/skyward ]; then echo skyward; elif command -v twrp >/dev/null; then echo orangefox; else echo unknown; fi",
-    ]);
+    let snapshot = recovery::parse(&adb.lines(&["shell", recovery::RECOVERY_STATUS_PROBE]));
+    if !snapshot.answered() {
+        return PhoneView::Offline;
+    }
+    let findings = recovery::diagnose(&snapshot);
     PhoneView::Recovery {
-        model: installer::model_from_bootloader(&bootloader),
-        firmware: requirements::check_firmware(Some(&bootloader), &ReleaseInfo::default()),
-        bootloader,
-        recovery: installer::recovery_kind_from_probe(&probe),
+        snapshot: Box::new(snapshot),
+        findings,
     }
 }
 

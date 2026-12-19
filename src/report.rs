@@ -4,8 +4,7 @@
 //! (modül listesi ve kernel günlüğü).
 
 use crate::adb::Adb;
-use crate::device::{self, Level, Snapshot};
-use crate::requirements::{self, Firmware, ReleaseInfo};
+use crate::device::{self, Snapshot};
 use regex::{Captures, Regex};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -37,6 +36,12 @@ const ANDROID: &[(&str, &str)] = &[
     ("battery.txt", "dumpsys battery"),
     ("storage.txt", "df -h; echo; dumpsys diskstats"),
     ("apps.txt", "pm list packages -3"),
+    // Bu ve önceki açılışların çökme, donma ve yeniden başlama kayıtlarının listesi.
+    ("dropbox.txt", "dumpsys dropbox 2>&1; true"),
+    (
+        "boot-reason.txt",
+        "getprop sys.boot.reason; getprop ro.boot.bootreason; getprop persist.sys.boot.reason.history; getprop sys.system_server.start_count; true",
+    ),
 ];
 
 /// Recovery'de (adb orada root'tur) okunanlar: AOSP'nin standart yolları ve genel komutlar.
@@ -50,6 +55,17 @@ const RECOVERY: &[(&str, &str)] = &[
     ("kernel.txt", "dmesg 2>&1; true"),
     ("logcat.txt", "logcat -d -v threadtime 2>&1; true"),
     ("mounts.txt", "cat /proc/mounts; echo; df -h 2>&1; true"),
+    // Önceki açılışın çekirdek günlüğü (CONFIG_SEC_LOG_LAST_KMSG): çökme ya da donma burada görünür.
+    ("last-kmsg.txt", "cat /proc/last_kmsg 2>&1; true"),
+    // Skyward'ın kendi raporu (kişisel bilgileri kendisi siler) ve son üç açılışının çekirdek günlüğü.
+    (
+        "skyward-report.txt",
+        "if [ -x /system/bin/skyward ]; then skyward report 2>&1; else echo This recovery is not Skyward.; fi; true",
+    ),
+    (
+        "recovery-starts.txt",
+        "for f in /cache/recovery/last_start*; do [ -f $f ] || continue; echo == $f; zcat $f 2>/dev/null || gzip -dc $f 2>&1; done; ls -l /cache/recovery/skyward-* 2>/dev/null; true",
+    ),
     // /data bağlı değilse boş kalır.
     ("modules.txt", MODULES),
 ];
@@ -209,36 +225,8 @@ pub fn status_text(s: &Snapshot) -> String {
     for (k, v) in device::summary(s) {
         out.push_str(&format!("{k:<17} {v}\n"));
     }
-    let findings = device::diagnose(s);
-    out.push_str(&match device::problems(&findings) {
-        0 => "\nHealth check: looks healthy\n".to_string(),
-        n => format!("\nHealth check: {n} problem(s) found\n"),
-    });
-    for f in findings {
-        let tag = match f.level {
-            Level::Error => "PROBLEM",
-            Level::Warning => "WARNING",
-            Level::Info => "INFO",
-        };
-        out.push_str(&format!("\n[{tag}] {}\n    {}\n", f.title, f.detail));
-    }
+    out.push_str(&device::findings_text(&device::diagnose(s)));
     out
-}
-
-fn recovery_text(getprop: &str) -> String {
-    let lines: Vec<&str> = getprop.lines().collect();
-    let props = device::parse_getprop(&lines);
-    let bootloader = props.get("ro.boot.bootloader").map_or("", |v| v.trim());
-    let firmware = match requirements::check_firmware(Some(bootloader), &ReleaseInfo::default()) {
-        Firmware::Ok { .. } => "new enough".to_string(),
-        Firmware::TooOld { min, .. } => format!("TOO OLD, needs {min} or newer"),
-        Firmware::NotChecked { .. } => "not checked".to_string(),
-    };
-    format!(
-        "The phone was in its recovery.\nPhone             {}\nFirmware          {bootloader} ({firmware})\nRecovery          {}\n",
-        crate::installer::model_from_bootloader(bootloader).unwrap_or("not supported"),
-        props.get("ro.build.display.id").map_or("", |v| v.trim()),
-    )
 }
 
 /// En yeni önce, bu uygulamanın kurulum günlükleri.
@@ -338,7 +326,17 @@ pub fn save(
                 .collect::<Vec<_>>(),
         ))
     } else {
-        recovery_text(&getprop)
+        let mut snapshot = crate::recovery::parse(
+            &shell(adb, crate::recovery::RECOVERY_STATUS_PROBE)
+                .lines()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        );
+        // Okuma yarıda kaldıysa model ve firmware yine de görünsün.
+        if !snapshot.answered() {
+            snapshot.props = device::parse_getprop(&getprop.lines().collect::<Vec<_>>());
+        }
+        crate::recovery::text(&snapshot)
     };
     entries.push(("phone.txt".into(), redactor.clean(&summary)));
     // Recovery'de adb zaten root'tur; modüller oradaki listede.

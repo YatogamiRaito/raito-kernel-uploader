@@ -10,6 +10,7 @@ use crate::copy::CopyMenu;
 use crate::device::{self, Level};
 use crate::installer::{self, Installer, STEP_TITLES};
 use crate::platform::Platform;
+use crate::recovery;
 use crate::report;
 use crate::requirements::{Firmware, FormatData, Plan};
 use crate::ui::{Color, Fact, Frontend, Ui as Output, human_bytes};
@@ -1024,23 +1025,7 @@ fn view_text(view: &PhoneView) -> String {
         PhoneView::Several(n) => format!("{n} Android devices are connected"),
         PhoneView::Reading => "Reading the phone".into(),
         PhoneView::Sideload => "The phone is on the sideload screen".into(),
-        PhoneView::Recovery {
-            model,
-            bootloader,
-            firmware,
-            recovery,
-        } => {
-            let firmware = match firmware {
-                Firmware::Ok { .. } => "new enough".to_string(),
-                Firmware::TooOld { min, .. } => format!("older than {min}"),
-                Firmware::NotChecked { .. } => "not checked".to_string(),
-            };
-            format!(
-                "The phone is in {}\nPhone: {}\nFirmware: {bootloader} ({firmware})",
-                recovery.display_name(),
-                model.unwrap_or("not supported")
-            )
-        }
+        PhoneView::Recovery { snapshot, .. } => recovery::text(snapshot),
         PhoneView::Android { snapshot, .. } => report::status_text(snapshot),
     }
 }
@@ -1049,8 +1034,8 @@ fn view_text(view: &PhoneView) -> String {
 fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
     let c = Palette::of(ui);
     let mut refresh = false;
-    let (border, problems) = match view {
-        PhoneView::Android { findings, .. } => {
+    let (border, _) = match view {
+        PhoneView::Android { findings, .. } | PhoneView::Recovery { findings, .. } => {
             let worst = findings.iter().map(|f| f.level).min();
             let color = match worst {
                 Some(Level::Error) => c.error,
@@ -1117,23 +1102,28 @@ fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
                     ui.label(RichText::new("The phone is on the sideload screen").size(16.0));
                     ui.label(RichText::new("It waits for a zip. Choose the release below and install it; nothing else can be read in this mode.").color(c.muted));
                 }
-                PhoneView::Recovery { model, bootloader, firmware, recovery } => {
-                    ui.label(RichText::new(format!("The phone is in {}", recovery.display_name())).size(16.0));
-                    egui::Grid::new("recovery").num_columns(2).show(ui, |ui| {
-                        ui.label(RichText::new("Phone").color(c.muted));
-                        ui.label(model.unwrap_or("not supported"));
-                        ui.end_row();
-                        ui.label(RichText::new("Firmware").color(c.muted));
-                        let (color, text) = match firmware {
-                            Firmware::Ok { .. } => (c.ok, format!("{bootloader}, new enough")),
-                            Firmware::TooOld { min, .. } => (c.error, format!("{bootloader}, older than {min}")),
-                            Firmware::NotChecked { .. } => (c.muted, bootloader.clone()),
-                        };
-                        ui.label(RichText::new(text).color(color));
-                        ui.end_row();
+                PhoneView::Recovery { snapshot, findings } => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("The phone is in {}", recovery::kind_name(snapshot))).size(16.0));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            refresh = ui.button("Read again").clicked();
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(view_text(view));
+                            }
+                        });
                     });
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("Start the phone in Android to see what is installed and its health check.").color(c.muted));
+                    ui.add_space(6.0);
+                    egui::Grid::new("recovery").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
+                        for (k, v) in recovery::summary(snapshot) {
+                            ui.label(RichText::new(k).color(c.muted));
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(10.0);
+                    findings_list(ui, findings, border);
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Start the phone in Android to see what is installed and its full health check.").color(c.muted));
                 }
                 PhoneView::Android { snapshot, findings } => {
                     ui.horizontal(|ui| {
@@ -1154,30 +1144,40 @@ fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
                         }
                     });
                     ui.add_space(10.0);
-                    let (color, text) = match problems {
-                        0 => (c.ok, "Health check: looks healthy".to_string()),
-                        n => (border, format!("Health check: {n} problem(s) found")),
-                    };
-                    ui.label(RichText::new(text).size(16.0).color(color));
-                    for f in findings {
-                        let color = match f.level {
-                            Level::Error => c.error,
-                            Level::Warning => c.warn,
-                            Level::Info => c.muted,
-                        };
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            dot(ui, color);
-                            ui.label(RichText::new(&f.title).strong().color(color));
-                        });
-                        ui.indent(f.title.as_str(), |ui| {
-                            ui.label(RichText::new(&f.detail).color(if f.level == Level::Info { c.muted } else { c.text }));
-                        });
-                    }
+                    findings_list(ui, findings, border);
                 }
             }
         });
     refresh
+}
+
+/// Sağlık kontrolünün başlığı ve bulguları; `border` kartın en kötü bulgunun rengi.
+fn findings_list(ui: &mut egui::Ui, findings: &[device::Finding], border: Color32) {
+    let c = Palette::of(ui);
+    let (color, text) = match device::problems(findings) {
+        0 => (c.ok, "Health check: looks healthy".to_string()),
+        n => (border, format!("Health check: {n} problem(s) found")),
+    };
+    ui.label(RichText::new(text).size(16.0).color(color));
+    for f in findings {
+        let color = match f.level {
+            Level::Error => c.error,
+            Level::Warning => c.warn,
+            Level::Info => c.muted,
+        };
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            dot(ui, color);
+            ui.label(RichText::new(&f.title).strong().color(color));
+        });
+        ui.indent(f.title.as_str(), |ui| {
+            ui.label(RichText::new(&f.detail).color(if f.level == Level::Info {
+                c.muted
+            } else {
+                c.text
+            }));
+        });
+    }
 }
 
 /// "Ne gerekiyor?" kartı: stok firmware ve Format Data, her biri kendi satırında.

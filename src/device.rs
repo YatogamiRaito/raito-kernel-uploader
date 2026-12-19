@@ -13,7 +13,7 @@ use crate::ui::{Ui, human_bytes};
 use std::collections::HashMap;
 
 /// Çalışan Android'de okunan her şey. Çift tırnak yok: Windows'ta argüman aktarımı sade kalsın.
-pub const STATUS_PROBE: &str = "echo ==props; getprop; echo ==kernel; uname -r; echo ==uptime; cat /proc/uptime; echo ==setup; settings get secure user_setup_complete; echo ==df; df -k /data; echo ==battery; dumpsys battery; echo ==users; dumpsys user | grep -m2 -e UserInfo -e Created:; echo ==app; dumpsys package io.github.yatogamiraito.s20feupdates | grep -m1 versionName; echo ==upgrade; logcat -d -b system,main -s PackageManager | grep -m4 -e 'Upgrading from' -e 'fingerprint changed from'; echo ==crash; logcat -d -b crash | grep -e 'Process: ' -e '>>> '; echo ==now; date +%s; true";
+pub const STATUS_PROBE: &str = "echo ==props; getprop; echo ==kernel; uname -r; echo ==uptime; cat /proc/uptime; echo ==setup; settings get secure user_setup_complete; echo ==df; df -k /data; echo ==battery; dumpsys battery; echo ==users; dumpsys user | grep -m2 -e UserInfo -e Created:; echo ==app; dumpsys package io.github.yatogamiraito.s20feupdates | grep -m1 versionName; echo ==upgrade; logcat -d -b system,main -s PackageManager | grep -m4 -e 'Upgrading from' -e 'fingerprint changed from'; echo ==crash; logcat -d -b crash | grep -e 'Process: ' -e '>>> '; echo ==now; date +%s; echo ==boot; date -d @$(( $(date +%s) - $(cut -d. -f1 /proc/uptime) )) '+%Y-%m-%d %H:%M:%S'; echo ==anr; logcat -d -b events | grep -e ' am_anr' -e ' watchdog:' | tail -n 40; echo ==dropbox; dumpsys dropbox | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8} '; echo ==mem; grep -e MemTotal -e MemAvailable /proc/meminfo; true";
 
 /// İlk Raito ROM sürümünün yayın zamanı (v2026.12.07, 2026-12-07 20:33:36 UTC).
 const FIRST_RAITO_RELEASE: i64 = 1_796_675_616;
@@ -58,6 +58,14 @@ pub struct Snapshot {
     pub previous_system: Option<String>,
     /// Bu açılıştan beri çöken süreçler ve kaç kez.
     pub crashes: Vec<(String, u32)>,
+    /// Cevap vermeyen uygulamalar (events `am_anr`): paket ve neden.
+    pub anrs: Vec<(String, String)>,
+    /// Android'in watchdog'unun system_server'ı takılmış bulduğu satırlar (events `watchdog`).
+    pub watchdog: Vec<String>,
+    /// Bu açılıştan beri dropbox'a yazılan kayıtlar: etiket ve kaç kez.
+    pub dropbox: Vec<(String, u32)>,
+    /// /proc/meminfo: toplam ve kullanılabilir (kB).
+    pub memory: Option<(u64, u64)>,
 }
 
 impl Snapshot {
@@ -264,7 +272,59 @@ pub fn parse_snapshot(lines: &[String]) -> Snapshot {
         .map(|v| v.trim().to_string());
     s.previous_system = section("upgrade").iter().find_map(|l| parse_upgrade(l));
     s.crashes = parse_crashes(&section("crash"));
+    s.anrs = section("anr").iter().filter_map(|l| parse_anr(l)).collect();
+    s.watchdog = section("anr")
+        .iter()
+        .filter_map(|l| l.split(" watchdog: ").nth(1))
+        .map(|l| l.trim().chars().take(160).collect())
+        .collect();
+    s.dropbox = parse_dropbox(&section("dropbox"), &first("boot"));
+    let kb = |name: &str| {
+        section("mem").iter().find_map(|l| {
+            l.trim()
+                .strip_prefix(name)?
+                .trim_start_matches(':')
+                .split_whitespace()
+                .next()?
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    s.memory = kb("MemTotal").zip(kb("MemAvailable"));
     s
+}
+
+/// `12-19 17:01:02.000  1402  1420 I am_anr  : [0,4021,com.x,952745541,Input dispatching timed out (...)]`
+fn parse_anr(line: &str) -> Option<(String, String)> {
+    let rest = line.split(" am_anr").nth(1)?;
+    let body = rest.split_once('[')?.1.trim_end().trim_end_matches(']');
+    let mut fields = body.splitn(5, ',');
+    let (_user, _pid, package) = (fields.next()?, fields.next()?, fields.next()?);
+    let reason = fields.nth(1).unwrap_or("").trim().to_string();
+    Some((package.trim().to_string(), reason))
+}
+
+/// `dumpsys dropbox` başlıkları: `2026-12-19 17:01:02 SYSTEM_TOMBSTONE (compressed text, 1234 bytes)`.
+/// Yalnız `boot`tan (telefonun yerel saatiyle açılış zamanı) sonrakiler sayılır.
+fn parse_dropbox(lines: &[&str], boot: &str) -> Vec<(String, u32)> {
+    let mut counts: Vec<(String, u32)> = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        let (Some(when), Some(tag)) = (
+            line.get(..19),
+            line.get(20..).and_then(|r| r.split_whitespace().next()),
+        ) else {
+            continue;
+        };
+        if boot.len() == 19 && when < boot {
+            continue;
+        }
+        match counts.iter_mut().find(|(t, _)| t == tag) {
+            Some(entry) => entry.1 += 1,
+            None => counts.push((tag.to_string(), 1)),
+        }
+    }
+    counts
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -289,7 +349,7 @@ pub struct Finding {
 }
 
 impl Finding {
-    fn new(level: Level, title: impl Into<String>, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(level: Level, title: impl Into<String>, detail: impl Into<String>) -> Self {
         Finding {
             level,
             title: title.into(),
@@ -332,28 +392,19 @@ const FORMAT_FIX: &str = "Back up what you need to the PC, then in the recovery 
                           (Skyward) or Format Data (OrangeFox) and start the system again. The ROM does not have to be \
                           installed again: the reset erases only the data.";
 
-pub fn diagnose(s: &Snapshot) -> Vec<Finding> {
+/// Model ve firmware: Android'de de recovery'de de `ro.boot.bootloader`'dan.
+pub fn phone_findings(props: &HashMap<String, String>) -> Vec<Finding> {
     let mut out = Vec::new();
-    let rom = s.rom();
-    let is_raito = matches!(rom, InstalledRom::Raito { .. });
-    let android = s.android();
-    let core_crashes: Vec<&(String, u32)> = s
-        .crashes
-        .iter()
-        .filter(|(n, _)| CORE_PROCESSES.contains(&n.as_str()))
-        .collect();
-    let unstable = !core_crashes.is_empty() || s.setup_complete == Some(false);
-
-    // Model ve firmware.
-    let bootloader = s.prop("ro.boot.bootloader");
-    match s.model() {
+    let prop = |name: &str| props.get(name).map_or("", |v| v.trim());
+    let bootloader = prop("ro.boot.bootloader");
+    match crate::installer::model_from_bootloader(bootloader) {
         None => out.push(Finding::new(
             Level::Error,
             "This phone is not supported",
             format!("It reports bootloader '{bootloader}'. Raito ROM is only for the SM-G780G and SM-G781B."),
         )),
         Some(model) => {
-            let em = s.prop("ro.boot.em.model");
+            let em = prop("ro.boot.em.model");
             if !em.is_empty() && !em.eq_ignore_ascii_case(model) {
                 out.push(Finding::new(
                     Level::Error,
@@ -375,6 +426,38 @@ pub fn diagnose(s: &Snapshot) -> Vec<Finding> {
             ),
         ));
     }
+    out
+}
+
+/// Bu açılıştan önceki yeniden başlatmanın nedeni çökme ya da donma mıydı (Android'in bootstat'ı yazar).
+fn crash_reboot_reason(s: &Snapshot) -> Option<String> {
+    ["sys.boot.reason", "ro.boot.bootreason"]
+        .iter()
+        .map(|p| s.prop(p))
+        .find_map(|r| {
+            let l = r.to_ascii_lowercase();
+            (l.contains("panic")
+                || l.contains("watchdog")
+                || l.contains("hw_reset")
+                || l.contains("crash"))
+            .then(|| r.to_string())
+        })
+}
+
+pub fn diagnose(s: &Snapshot) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let rom = s.rom();
+    let is_raito = matches!(rom, InstalledRom::Raito { .. });
+    let android = s.android();
+    let core_crashes: Vec<&(String, u32)> = s
+        .crashes
+        .iter()
+        .filter(|(n, _)| CORE_PROCESSES.contains(&n.as_str()))
+        .collect();
+    let unstable = !core_crashes.is_empty() || s.setup_complete == Some(false);
+
+    out.extend(phone_findings(&s.props));
+    let bootloader = s.prop("ro.boot.bootloader");
 
     // Modem.
     let baseband = s.baseband();
@@ -503,6 +586,130 @@ pub fn diagnose(s: &Snapshot) -> Vec<Finding> {
         ));
     }
 
+    // Donma ve kendiliğinden yeniden başlama.
+    if let Some(reason) = crash_reboot_reason(s) {
+        out.push(Finding::new(
+            Level::Error,
+            "The phone restarted by itself before this start",
+            format!(
+                "Android records the reason as '{reason}': the kernel crashed or froze. Save a log and send it to the \
+                 developer."
+            ),
+        ));
+    }
+    let restarts: u32 = s.prop("sys.system_server.start_count").parse().unwrap_or(0);
+    let restarted_box = s
+        .dropbox
+        .iter()
+        .find(|(t, _)| t == "SYSTEM_RESTART")
+        .map_or(0, |(_, c)| *c);
+    if restarts > 1 || restarted_box > 0 {
+        let n = restarts.saturating_sub(1).max(restarted_box);
+        out.push(Finding::new(
+            Level::Error,
+            format!("Android's core restarted {n} time(s) since the phone started"),
+            "The screen freezes, then the boot animation comes back without the phone restarting: system_server, the \
+             heart of Android, stopped. Save a log right after it happens.",
+        ));
+    }
+    let watchdog_box = s.dropbox.iter().any(|(t, _)| t == "system_server_watchdog");
+    if !s.watchdog.is_empty() || watchdog_box {
+        out.push(Finding::new(
+            Level::Error,
+            "Android froze (its watchdog found the system stuck)",
+            match s.watchdog.first() {
+                Some(line) => format!(
+                    "\"{line}\". The whole screen stops responding until Android restarts its core."
+                ),
+                None => {
+                    "The whole screen stops responding until Android restarts its core.".to_string()
+                }
+            },
+        ));
+    }
+    if !s.anrs.is_empty() {
+        let mut names: Vec<(String, u32)> = Vec::new();
+        for (p, _) in &s.anrs {
+            match names.iter_mut().find(|(n, _)| n == p) {
+                Some(e) => e.1 += 1,
+                None => names.push((p.clone(), 1)),
+            }
+        }
+        let core = s
+            .anrs
+            .iter()
+            .any(|(p, _)| CORE_PROCESSES.contains(&p.as_str()) || p == "system");
+        let input = s
+            .anrs
+            .iter()
+            .any(|(_, r)| r.contains("Input dispatching timed out"));
+        let list = names
+            .iter()
+            .take(6)
+            .map(|(n, c)| {
+                if *c > 1 {
+                    format!("{n} ({c}x)")
+                } else {
+                    n.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push(Finding::new(
+            if core { Level::Error } else { Level::Warning },
+            if core && input {
+                "The screen stopped responding".to_string()
+            } else {
+                format!("{} app(s) stopped responding", names.len())
+            },
+            format!(
+                "Not responding: {list}.{}",
+                if input {
+                    " Touches were not answered in time."
+                } else {
+                    ""
+                }
+            ),
+        ));
+    }
+    let tombstones = s
+        .dropbox
+        .iter()
+        .find(|(t, _)| t == "SYSTEM_TOMBSTONE")
+        .map_or(0, |(_, c)| *c);
+    if tombstones > 0 && s.crashes.is_empty() {
+        out.push(Finding::new(
+            Level::Warning,
+            format!("{tombstones} native crash(es) since the phone started"),
+            "Programs of the system crashed (tombstones). Save a log for the developer.",
+        ));
+    }
+    if let Some((total, available)) = s.memory
+        && total > 0
+        && available * 20 < total
+    {
+        out.push(Finding::new(
+            Level::Warning,
+            "Memory is almost full",
+            format!(
+                "{} MB of {} MB free. The phone slows down and apps are closed.",
+                available / 1024,
+                total / 1024
+            ),
+        ));
+    }
+    if s.prop("sys.boot_completed") == "1"
+        && let Some(up) = s.uptime_secs
+        && up < 600
+    {
+        out.push(Finding::new(
+            Level::Info,
+            "Android started a few minutes ago",
+            "In the first minutes, and longer after an install, apps are optimized in the background, so the phone \
+             can be slow. A screen that stops responding is not explained by this.",
+        ));
+    }
+
     // Çökmeler.
     if !s.crashes.is_empty() {
         let list = s
@@ -617,11 +824,31 @@ pub fn summary(s: &Snapshot) -> Vec<(&'static str, String)> {
             format!("{} free of {}", human_bytes(free), human_bytes(total)),
         ));
     }
+    if s.prop("ro.crypto.state") == "encrypted" {
+        rows.push(("Data", "encrypted, as it should be".to_string()));
+    }
     if let Some(up) = s.uptime_secs {
         rows.push(("Running for", format!("{}h {}m", up / 3600, up / 60 % 60)));
     }
     rows.retain(|(_, v)| !v.is_empty());
     rows
+}
+
+/// Sağlık kontrolünün sonucu, düz metin.
+pub fn findings_text(findings: &[Finding]) -> String {
+    let mut out = match problems(findings) {
+        0 => "\nHealth check: looks healthy\n".to_string(),
+        n => format!("\nHealth check: {n} problem(s) found\n"),
+    };
+    for f in findings {
+        let tag = match f.level {
+            Level::Error => "PROBLEM",
+            Level::Warning => "WARNING",
+            Level::Info => "INFO",
+        };
+        out.push_str(&format!("\n[{tag}] {}\n    {}\n", f.title, f.detail));
+    }
+    out
 }
 
 /// Sorun sayısı (bilgi notları sayılmaz).
@@ -635,6 +862,11 @@ pub fn print(ui: &Ui, s: &Snapshot, findings: &[Finding]) {
         ui.plain(&format!("    {k:<17} {v}"));
     }
     ui.blank();
+    print_findings(ui, findings);
+}
+
+/// Sağlık kontrolünün sonucu, konsolda.
+pub fn print_findings(ui: &Ui, findings: &[Finding]) {
     match problems(findings) {
         0 => ui.say("Health check: looks healthy"),
         n => ui.yellow(&format!("Health check: {n} problem(s) found")),
@@ -693,6 +925,15 @@ Current Battery Service state:
 {crash}
 ==now
 1797700000
+==boot
+2026-12-19 16:57:00
+==anr
+==dropbox
+2026-12-18 09:00:00 SYSTEM_TOMBSTONE (compressed text, 900 bytes)
+2026-12-19 16:57:40 SYSTEM_BOOT (text, 400 bytes)
+==mem
+MemTotal:        7421876 kB
+MemAvailable:    3100000 kB
 "
         )
         .lines()
@@ -709,6 +950,98 @@ Current Battery Service state:
 
     fn titles(f: &[Finding]) -> Vec<(Level, &str)> {
         f.iter().map(|f| (f.level, f.title.as_str())).collect()
+    }
+
+    /// Sağlam bir telefon, açılalı bir saat olmuş.
+    fn healthy() -> Snapshot {
+        let mut s = parse_snapshot(&probe("", "", "", "+3d"));
+        s.setup_complete = Some(true);
+        s.uptime_secs = Some(3600);
+        s
+    }
+
+    #[test]
+    fn freezes_and_restarts_are_found() {
+        let mut lines = probe(
+            "[sys.system_server.start_count]: [3]\n[sys.boot.reason]: [kernel_panic,sysrq]",
+            "",
+            "",
+            "+3d",
+        );
+        let at = lines.iter().position(|l| l == "==anr").unwrap();
+        for (k, l) in [
+            "12-19 17:20:01.000  1402  1420 I am_anr  : [0,2210,com.android.systemui,952745541,Input dispatching timed out (Waiting to send non-key event)]",
+            "12-19 17:21:01.000  1402  1420 I am_anr  : [0,4400,com.whatsapp,952745541,Broadcast of Intent { act=x }]",
+            "12-19 17:22:01.000  1402  1430 I watchdog: Blocked in handler on main thread (main)",
+        ]
+        .iter()
+        .enumerate()
+        {
+            lines.insert(at + 1 + k, (*l).to_string());
+        }
+        let at = lines.iter().position(|l| l == "==mem").unwrap();
+        lines.insert(
+            at,
+            "2026-12-19 17:22:30 system_server_watchdog (text, 9000 bytes)".into(),
+        );
+        let s = parse_snapshot(&lines);
+        assert_eq!(s.anrs.len(), 2);
+        assert_eq!(
+            s.anrs[0],
+            (
+                "com.android.systemui".into(),
+                "Input dispatching timed out (Waiting to send non-key event)".into()
+            )
+        );
+        assert_eq!(
+            s.watchdog,
+            vec!["Blocked in handler on main thread (main)".to_string()]
+        );
+        assert_eq!(
+            s.dropbox,
+            vec![
+                ("SYSTEM_BOOT".to_string(), 1),
+                ("system_server_watchdog".to_string(), 1)
+            ],
+            "the tombstone of the day before is not of this start"
+        );
+        let found = diagnose(&s);
+        let t = titles(&found);
+        for expected in [
+            (
+                Level::Error,
+                "The phone restarted by itself before this start",
+            ),
+            (
+                Level::Error,
+                "Android's core restarted 2 time(s) since the phone started",
+            ),
+            (
+                Level::Error,
+                "Android froze (its watchdog found the system stuck)",
+            ),
+            (Level::Error, "The screen stopped responding"),
+        ] {
+            assert!(t.contains(&expected), "{expected:?} in {t:?}");
+        }
+    }
+
+    #[test]
+    fn low_memory_and_an_early_look_are_told() {
+        let mut s = healthy();
+        s.memory = Some((7_421_876, 200_000));
+        s.uptime_secs = Some(120);
+        let found = diagnose(&s);
+        let t = titles(&found);
+        assert_eq!(
+            t,
+            vec![
+                (Level::Warning, "Memory is almost full"),
+                (Level::Info, "Android started a few minutes ago")
+            ]
+        );
+        s.props.insert("ro.crypto.state".into(), "encrypted".into());
+        assert!(summary(&s).contains(&("Data", "encrypted, as it should be".to_string())));
     }
 
     #[test]
@@ -859,9 +1192,8 @@ Current Battery Service state:
 
     #[test]
     fn healthy_phone_has_no_problems() {
-        let mut s = parse_snapshot(&probe("", "", "", "+3d"));
-        s.setup_complete = Some(true);
-        assert!(diagnose(&s).is_empty());
+        let s = healthy();
+        assert!(diagnose(&s).is_empty(), "{:?}", diagnose(&s));
         let rows = summary(&s);
         assert_eq!(rows[0], ("Phone", "SM-G781B (5G)".to_string()));
         assert!(rows.iter().any(

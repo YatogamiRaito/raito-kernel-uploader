@@ -556,11 +556,44 @@ fn status_finds_a_dirty_install_and_changes_nothing() {
 }
 
 #[test]
-fn status_needs_android() {
+fn status_reads_the_recovery_too() {
+    // Bir kullanıcının ekranı: Skyward açık, /metadata bağlı değil, ROM kurulamıyor.
     let f = Fixture::new("status-rec", "recovery", "G780GXXSHEYJ1", "skyward");
+    fs::write(
+        f.dir.join("recovery_status"),
+        "==rprops\n[ro.boot.bootloader]: [G780GXXSHEYJ1]\n==kernel\n4.19.325-g83f57f4d1a94\n==mounts\n\
+         rootfs / rootfs ro 0 0\n==byname\nmetadata\nuserdata\n==metakey\n==marks\n==lastinstall\n==battery\n64\n\
+         ==lastkmsg\n[  512.000001] Watchdog bark! Now = 512.000001\n==kind\nskyward\n",
+    )
+    .unwrap();
+    let out = status(&f);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("The phone is in Skyward"), "{text}");
+    assert!(text.contains("Health check: 2 problem(s) found"), "{text}");
+    assert!(
+        text.contains("[PROBLEM] The recovery has not mounted /metadata"),
+        "{text}"
+    );
+    assert!(
+        text.contains("[PROBLEM] The phone froze before this restart"),
+        "{text}"
+    );
+    let log = f.log();
+    assert!(
+        log.iter()
+            .all(|l| ["devices", "version"].contains(&l.as_str())
+                || l.starts_with("shell echo ==rprops")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn status_cannot_read_the_sideload_screen() {
+    let f = Fixture::new("status-side", "sideload", "G780GXXSHEYJ1", "skyward");
     let out = status(&f);
     assert_eq!(out.status.code(), Some(1));
-    assert!(stdout(&out).contains("needs the phone started in Android"));
+    assert!(stdout(&out).contains("or in its recovery menu"));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -707,8 +740,15 @@ fn log_in_recovery_and_not_in_sideload() {
     let entries = zip_entries(&path);
     let _ = fs::remove_file(&path);
     let phone = &entries.iter().find(|(n, _)| n == "phone.txt").unwrap().1;
-    assert!(phone.contains("TOO OLD, needs G781BXXU4GVK6"), "{phone}");
-    assert!(entries.iter().any(|(n, _)| n == "last-install.txt"));
+    assert!(phone.contains("is older than G781BXXU4GVK6"), "{phone}");
+    for name in [
+        "last-install.txt",
+        "last-kmsg.txt",
+        "skyward-report.txt",
+        "recovery-starts.txt",
+    ] {
+        assert!(entries.iter().any(|(n, _)| n == name), "{name}");
+    }
 
     fs::write(f.dir.join("state"), "sideload").unwrap();
     let (out, _) = save_log(&f, &[]);
