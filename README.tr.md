@@ -15,6 +15,8 @@ Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:
   önce bir kez daha sorulur, veya
 - terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip` (pencere açılmaz, eskisi gibi çalışır)
 
+Penceredeki her yazı sağ tıkla kopyalanır: yazının kendisi, seçili metin ya da sayfanın tamamı.
+
 Pencereyi terminalden açmak için: `raito-kernel-uploader gui` (Windows, Linux ve macOS).
 
 Telefonun durumu ve sağlık kontrolü için: `raito-kernel-uploader status`. Android'de açık telefonu okur, hiçbir şeyi
@@ -27,7 +29,9 @@ altındaki **Save a log**. `logs/` klasörüne `raito-log-<tarih>.zip` yazar: sa
 dahil), bellek, işlemci, sıcaklık, grafik ve depolama durumu, uygulama listesi ve bu uygulamanın son kurulum günlükleri;
 recovery'de onun günlüğü, son kurulum günlüğü ve kernel günlüğü. Seri numarası, IMEI, SIM numarası, e-posta, telefon
 numarası, MAC ve IP adresleri ve Wi-Fi adları önce silinir; neyin silindiği zip'teki `README.txt`'de yazar. Hiçbir yere
-bir şey gönderilmez, telefonda hiçbir şey değişmez. `--full` (pencerede **Full bug report**) Android'in tam
+bir şey gönderilmez, telefonda hiçbir şey değişmez. `--root` (pencerede **Include the root modules in the log** kutusu) root modüllerinin
+listesini, sürümlerini, açık mı kapalı mı olduklarını ve kernel günlüğünü de ekler; telefondan root ister ve
+varsayılan olarak kapalıdır. `--full` (pencerede **Full bug report**) Android'in tam
 `adb bugreport`'unu da kaydeder: 2-3 dakika sürer ve içindeki kişisel bilgiler silinmez.
 
 `-Zip <dosya>` da çalışır. Seçenekler ve ayrıntılar için [README.md](README.md).

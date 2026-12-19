@@ -720,3 +720,71 @@ fn log_in_recovery_and_not_in_sideload() {
         stdout(&out)
     );
 }
+
+#[test]
+fn root_modules_are_read_only_when_asked() {
+    let f = Fixture::new("log-root", "device", "G781BXXSIHYJ4", "skyward");
+    fs::write(
+        f.dir.join("getprop"),
+        "[ro.boot.bootloader]: [G781BXXSIHYJ4]\n",
+    )
+    .unwrap();
+    let take = |stamp: &str, extra: &[&str]| {
+        fs::write(f.dir.join("date"), stamp).unwrap();
+        let (out, path) = save_log(&f, extra);
+        let text = stdout(&out);
+        assert!(out.status.success(), "{text}");
+        let path = path.unwrap();
+        let entries = zip_entries(&path);
+        let _ = fs::remove_file(&path);
+        (text, entries)
+    };
+    let file = |entries: &[(String, String)], n: &str| {
+        entries
+            .iter()
+            .find(|(name, _)| name == n)
+            .map(|(_, t)| t.clone())
+    };
+
+    // İstenmediyse su hiç çağrılmaz.
+    let (_, entries) = take("20261219-170004", &[]);
+    assert!(file(&entries, "modules.txt").is_none());
+    assert!(
+        !f.log().iter().any(|l| l.contains("su -c")),
+        "{:?}",
+        f.log()
+    );
+
+    // İstendi ama izin yok: günlük yine kaydedilir ve ne yapılacağı söylenir.
+    let (text, entries) = take("20261219-170005", &["--root"]);
+    assert!(text.contains("allow root for Shell"), "{text}");
+    assert!(
+        file(&entries, "modules.txt")
+            .unwrap()
+            .contains("root was not given")
+    );
+
+    // İzin var: modüller ve kernel günlüğü gelir.
+    fs::write(
+        f.dir.join("su"),
+        "uid=0(root) gid=0(root)\n\n== modules\n\nmodule some_module: on\nname=Some Module\nversion=v1.2\n",
+    )
+    .unwrap();
+    let (text, entries) = take("20261219-170006", &["--root"]);
+    assert!(!text.contains("root was not given"), "{text}");
+    assert!(
+        file(&entries, "modules.txt")
+            .unwrap()
+            .contains("module some_module: on")
+    );
+    assert!(
+        file(&entries, "kernel.txt")
+            .unwrap()
+            .contains("Linux version")
+    );
+    assert!(
+        file(&entries, "README.txt")
+            .unwrap()
+            .contains("Root was used")
+    );
+}

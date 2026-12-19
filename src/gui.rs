@@ -6,6 +6,7 @@
 
 use crate::adb::Adb;
 use crate::checksum;
+use crate::copy::CopyMenu;
 use crate::device::{self, Level};
 use crate::installer::{self, Installer, STEP_TITLES};
 use crate::platform::Platform;
@@ -188,6 +189,43 @@ struct Run {
 }
 
 impl Run {
+    fn log_text(&self) -> String {
+        let lines: Vec<&str> = self.lines.iter().map(|(t, _)| t.as_str()).collect();
+        lines.join("\n")
+    }
+
+    /// Kurulum ekranının tamamı: telefon bilgisi, gerekenler, soru, sonuç ve günlük.
+    fn text(&self) -> String {
+        let mut out = String::new();
+        for (name, fact) in [
+            ("Phone", Fact::Phone),
+            ("Battery", Fact::Battery),
+            ("Installed ROM", Fact::InstalledRom),
+            ("Recovery", Fact::Recovery),
+        ] {
+            out.push_str(&format!("{name}: {}\n", self.fact(fact)));
+        }
+        if let Some(plan) = &self.plan {
+            for line in plan.reasons.iter().chain(&plan.notes) {
+                out.push_str(&format!("{line}\n"));
+            }
+        }
+        match &self.question {
+            Some((Question::Confirm { what, .. } | Question::Retry { what }, _)) => {
+                out.push_str(&format!("{what}\n"));
+            }
+            Some((Question::Choose { what, .. }, _)) => out.push_str(&format!("Choose {what}.\n")),
+            None => {}
+        }
+        match &self.result {
+            Some(Ok(())) => out.push_str("The release was sent\n"),
+            Some(Err(e)) => out.push_str(&format!("Not installed: {e}\n")),
+            None => {}
+        }
+        out.push_str(&format!("\n{}", self.log_text()));
+        out
+    }
+
     fn new(events: Receiver<Event>, log_path: Option<PathBuf>) -> Self {
         Run {
             events,
@@ -338,6 +376,10 @@ struct App {
     watcher: Watcher,
     /// "Save a log" ya da tam bugreport, sürüyorsa ya da bittiyse.
     log_job: Option<LogJob>,
+    /// Günlüğe root modülleri de girsin (telefondan root ister).
+    log_root: bool,
+    /// Her yazı için sağ tık menüsü.
+    copy: CopyMenu,
 }
 
 impl App {
@@ -352,6 +394,8 @@ impl App {
         App {
             watcher,
             log_job: None,
+            log_root: false,
+            copy: CopyMenu::default(),
             platform,
             zip: opts.zip.clone().map(Zip::new),
             opts,
@@ -435,11 +479,28 @@ impl App {
             });
             ui.label(RichText::new("If something does not work, save a log and send it to the developer.").color(c.muted));
         });
+        if android {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.checkbox(&mut self.log_root, "Include the root modules in the log")
+                    .on_hover_text(
+                        "For phones with root: reads the module list and the kernel log with root. \
+                         Nothing is changed. Allow root for Shell in the root manager.",
+                    );
+            });
+        }
         if let Some(full) = start
             && let Some((adb, serial, state)) = self.watcher.phone()
         {
             let dir = crate::log_dir(self.platform, &self.opts.here);
-            self.log_job = Some(LogJob::start(adb, serial, state, dir, full, ui.ctx()));
+            self.log_job = Some(LogJob::start(
+                adb,
+                serial,
+                state,
+                dir,
+                full,
+                self.log_root,
+                ui.ctx(),
+            ));
         }
         let Some(job) = &self.log_job else {
             return;
@@ -482,6 +543,31 @@ impl App {
                 ui.label(RichText::new(e).color(c.error));
             }
         }
+    }
+
+    /// Görünen sayfanın tamamı, kaydırılmış kısımlar dahil.
+    fn page_text(&self) -> String {
+        let mut parts = vec![format!(
+            "Raito Kernel Uploader {}",
+            env!("CARGO_PKG_VERSION")
+        )];
+        if let Some(run) = &self.run {
+            parts.push(run.text());
+            return parts.join("\n\n");
+        }
+        parts.push(view_text(&self.watcher.view()));
+        match self.log_job.as_ref().map(LogJob::view) {
+            Some(LogState::Running(text, _)) => parts.push(text),
+            Some(LogState::Done(Ok((path, note)))) => {
+                parts.push(format!("Saved: {}\n{note}", path.display()));
+            }
+            Some(LogState::Done(Err(e))) => parts.push(e),
+            None => {}
+        }
+        if let Some(zip) = &self.zip {
+            parts.push(format!("Release zip: {}", zip.path.display()));
+        }
+        parts.join("\n\n")
     }
 
     fn pick_zip(&mut self, frame: &eframe::Frame) {
@@ -698,10 +784,6 @@ impl App {
             let mut again = false;
             ui.horizontal(|ui| {
                 again = primary_button(ui, "Back to start").clicked();
-                if ui.button("Copy log").clicked() {
-                    let text: Vec<&str> = run.lines.iter().map(|(t, _)| t.as_str()).collect();
-                    ui.ctx().copy_text(text.join("\n"));
-                }
                 if let Some(dir) = run.log_path.as_deref().and_then(Path::parent)
                     && ui.button("Open log folder").clicked()
                 {
@@ -771,6 +853,16 @@ impl App {
             plan_card(ui, plan);
             ui.add_space(12.0);
         }
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Log").size(12.0).color(c.muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Copy the log").clicked() {
+                    ui.ctx().copy_text(run.log_text());
+                }
+            });
+        });
+        ui.add_space(4.0);
 
         egui::Frame::new()
             .fill(c.log)
@@ -886,6 +978,14 @@ impl eframe::App for App {
                         .show(ui, |ui| self.start_screen(ui, frame));
                 }
             });
+
+        let mut copy = std::mem::take(&mut self.copy);
+        copy.show(&ctx, || self.page_text());
+        self.copy = copy;
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        self.copy.watch_selection(output);
     }
 }
 
@@ -905,6 +1005,42 @@ fn zip_for_dropped(path: PathBuf) -> PathBuf {
         }
     }
     path
+}
+
+/// Telefon kartının düz metni, kopyalamak için.
+fn view_text(view: &PhoneView) -> String {
+    match view {
+        PhoneView::Preparing(text) => text.clone(),
+        PhoneView::AdbProblem(e) => format!("adb is not available\n{e}"),
+        PhoneView::Waiting(usb) => match usb {
+            Some(usb) => format!("Waiting for the phone\n{usb}"),
+            None => "Waiting for the phone".into(),
+        },
+        PhoneView::Unauthorized => "The phone has not allowed this computer yet".into(),
+        PhoneView::Offline => "The phone does not answer".into(),
+        PhoneView::NoPermission => "This user may not open the phone".into(),
+        PhoneView::Several(n) => format!("{n} Android devices are connected"),
+        PhoneView::Reading => "Reading the phone".into(),
+        PhoneView::Sideload => "The phone is on the sideload screen".into(),
+        PhoneView::Recovery {
+            model,
+            bootloader,
+            firmware,
+            recovery,
+        } => {
+            let firmware = match firmware {
+                Firmware::Ok { .. } => "new enough".to_string(),
+                Firmware::TooOld { min, .. } => format!("older than {min}"),
+                Firmware::NotChecked { .. } => "not checked".to_string(),
+            };
+            format!(
+                "The phone is in {}\nPhone: {}\nFirmware: {bootloader} ({firmware})",
+                recovery.display_name(),
+                model.unwrap_or("not supported")
+            )
+        }
+        PhoneView::Android { snapshot, .. } => report::status_text(snapshot),
+    }
 }
 
 /// Açılış ekranının telefon kartı. "Yeniden oku"ya basıldıysa true döner.
@@ -1002,6 +1138,9 @@ fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
                         ui.label(RichText::new("Galaxy S20 FE").size(18.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             refresh = ui.button("Read again").clicked();
+                            if ui.button("Copy").clicked() {
+                                ui.ctx().copy_text(view_text(view));
+                            }
                         });
                     });
                     ui.add_space(6.0);
@@ -1194,6 +1333,7 @@ impl LogJob {
         phone_state: String,
         dir: PathBuf,
         full: bool,
+        root: bool,
         ctx: &egui::Context,
     ) -> Self {
         let state = Arc::new(Mutex::new(LogState::Running(
@@ -1213,7 +1353,7 @@ impl LogJob {
                     (p, "This report still contains personal data (accounts, Wi-Fi names). Send it only privately.".to_string())
                 })
             } else {
-                report::save(&adb, &serial, &phone_state, &dir, &dir, |t, f| {
+                report::save(&adb, &serial, &phone_state, &dir, &dir, root, |t, f| {
                     set(LogState::Running(t.to_string(), Some(f)))
                 })
                 .map(|saved| {
@@ -1226,6 +1366,11 @@ impl LogJob {
                         "No personal data was found in it.".to_string()
                     } else {
                         format!("Removed from it: {}.", removed.join(", "))
+                    };
+                    let note = match saved.root {
+                        Some(true) => format!("{note} The root modules are in it."),
+                        Some(false) => format!("{note}\n{}", report::ROOT_DENIED),
+                        None => note,
                     };
                     (saved.path, note)
                 })
@@ -1425,6 +1570,21 @@ mod tests {
     fn run() -> (Sender<Event>, Run) {
         let (tx, rx) = mpsc::channel();
         (tx, Run::new(rx, None))
+    }
+
+    #[test]
+    fn the_copied_page_has_the_result_and_the_whole_log() {
+        let (tx, mut run) = run();
+        for i in 0..200 {
+            tx.send(Event::Line(format!("line {i}"), Color::Plain))
+                .unwrap();
+        }
+        tx.send(Event::Finished(Err("checksum mismatch".into())))
+            .unwrap();
+        run.poll();
+        let text = run.text();
+        assert!(text.contains("Not installed: checksum mismatch"), "{text}");
+        assert!(text.contains("line 0\n") && text.contains("line 199"));
     }
 
     #[test]

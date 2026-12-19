@@ -3,6 +3,7 @@
 
 mod adb;
 mod checksum;
+mod copy;
 mod device;
 mod error;
 mod gui;
@@ -91,6 +92,9 @@ struct LogArgs {
     /// Also save Android's full bug report (2-3 minutes; personal data is NOT removed from it)
     #[arg(long)]
     full: bool,
+    /// Also read the list of root modules and the kernel log (asks the phone for root)
+    #[arg(long)]
+    root: bool,
 }
 
 /// Konsolda ne yapılacak.
@@ -98,7 +102,7 @@ struct LogArgs {
 enum Mode {
     Install,
     Status,
-    Log { full: bool },
+    Log { full: bool, root: bool },
 }
 
 /// install.ps1 kullanıcılarının alışkanlığı: `-Zip x.zip` / `-zip x.zip` -> `--zip x.zip`.
@@ -257,10 +261,11 @@ fn run_log(
     args: &InstallArgs,
     here: &Path,
     full: bool,
+    root: bool,
 ) -> Result<(), AppError> {
     let (adb, serial, state) = one_phone(ui, platform, args, here)?;
     let dir = log_dir(platform, here);
-    let saved = report::save(&adb, &serial, &state, &dir, &dir, |text, f| {
+    let saved = report::save(&adb, &serial, &state, &dir, &dir, root, |text, f| {
         ui.progress_at(text, (f * 100.0) as u64, 100)
     })
     .map_err(AppError::Fail)?;
@@ -277,6 +282,9 @@ fn run_log(
         .collect();
     if !removed.is_empty() {
         ui.plain(&format!("    Removed: {}", removed.join(", ")));
+    }
+    if saved.root == Some(false) {
+        ui.yellow(&format!("    {}", report::ROOT_DENIED));
     }
     if full {
         if state != "device" {
@@ -362,7 +370,10 @@ fn main() -> ExitCode {
             (a, false, false)
         }
         Some(Command::Log(a)) => {
-            mode = Mode::Log { full: a.full };
+            mode = Mode::Log {
+                full: a.full,
+                root: a.root,
+            };
             (a.common, false, false)
         }
         Some(Command::DownloadRom) => (InstallArgs::default(), true, false),
@@ -403,8 +414,8 @@ fn main() -> ExitCode {
         }
     } else if mode == Mode::Status {
         run_status(&ui, platform, &args, &here)
-    } else if let Mode::Log { full } = mode {
-        run_log(&ui, platform, &args, &here, full)
+    } else if let Mode::Log { full, root } = mode {
+        run_log(&ui, platform, &args, &here, full, root)
     } else {
         run_install(&ui, &args, here)
     };

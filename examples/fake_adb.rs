@@ -2,7 +2,7 @@
 //!
 //! Durumunu `FAKE_ADB_DIR` klasöründeki dosyalardan okur ve her çağrıyı oradaki `log` dosyasına yazar:
 //! `state`, `devices`, `bootloader`, `recovery_kind`, `android_probe`, `recovery_probe`, `battery`,
-//! `status_probe`, `getprop`, `date`, `logcat`, `sideload_rc` ve `sideload_ms` (gönderimin süresi; verilirse gerçek adb gibi yüzde yazılır).
+//! `su`, `status_probe`, `getprop`, `date`, `logcat`, `sideload_rc` ve `sideload_ms` (gönderimin süresi; verilirse gerçek adb gibi yüzde yazılır).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -64,6 +64,12 @@ fn main() -> ExitCode {
             c if c.starts_with("b=/dev/block/") => show("recovery_probe"),
             c if c.starts_with("echo ==props") => show("status_probe"),
             "getprop" => show("getprop"),
+            // `su` dosyası yoksa root verilmemiş telefon gibi davranır.
+            c if c.starts_with("su -c") && !dir.join("su").is_file() => {
+                println!("/system/bin/sh: su: inaccessible or not found");
+            }
+            "su -c 'dmesg'" => println!("[    0.000000] Linux version 4.19.325-fake"),
+            c if c.starts_with("su -c") => show("su"),
             "date +%Y%m%d-%H%M%S" => show("date"),
             c if c.starts_with("logcat -d -v threadtime") => show("logcat"),
             _ => {}

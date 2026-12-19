@@ -1,6 +1,7 @@
 //! "Save a log": telefondan sorunu anlamaya yetecek kayıtları okur, kişisel bilgileri siler ve tek bir zip'e
 //! yazar. Kullanıcı o dosyayı geliştiriciye kendisi gönderir; uygulama hiçbir yere bir şey göndermez.
-//! Telefonda hiçbir şey değişmez: yalnızca okuyan komutlar çalışır, root istenmez.
+//! Telefonda hiçbir şey değişmez: yalnızca okuyan komutlar çalışır. Root yalnızca kullanıcı isterse kullanılır
+//! (modül listesi ve kernel günlüğü).
 
 use crate::adb::Adb;
 use crate::device::{self, Level, Snapshot};
@@ -49,7 +50,15 @@ const RECOVERY: &[(&str, &str)] = &[
     ("kernel.txt", "dmesg 2>&1; true"),
     ("logcat.txt", "logcat -d -v threadtime 2>&1; true"),
     ("mounts.txt", "cat /proc/mounts; echo; df -h 2>&1; true"),
+    // /data bağlı değilse boş kalır.
+    ("modules.txt", MODULES),
 ];
+
+/// Root modülleri. Yalnızca okur; tırnak yok, çünkü Android'de `su -c '...'` içinde çalışır.
+const MODULES: &str = "id; echo; echo == /data/adb; ls /data/adb 2>&1; echo; echo == modules; for m in /data/adb/modules/*; do [ -d $m ] || continue; s=on; [ -e $m/disable ] && s=off; [ -e $m/remove ] && s=removed-at-next-start; echo; echo module ${m##*/}: $s; grep -e ^name= -e ^version= -e ^versionCode= -e ^author= $m/module.prop 2>&1; for f in update system vendor zygisk webroot system.prop sepolicy.rule service.sh post-fs-data.sh; do [ -e $m/$f ] && echo has $f; done; done; echo; echo == boot scripts; ls -l /data/adb/post-fs-data.d /data/adb/service.d 2>&1; true";
+
+/// Root alınamadığında modules.txt'nin başına yazılır ve kullanıcıya gösterilir.
+pub const ROOT_DENIED: &str = "The root modules were not read: root was not given. If the phone has root, open the root manager, allow root for Shell (com.android.shell) and save the log again.";
 
 /// Önceki kurulumların günlüklerinden kaç tanesi eklenir (en yeniler).
 const APP_LOGS: usize = 3;
@@ -60,6 +69,8 @@ pub struct Saved {
     pub files: usize,
     /// Silinen kişisel bilgi türleri ve kaç kez.
     pub removed: BTreeMap<&'static str, usize>,
+    /// Root istendiyse: alınabildi mi.
+    pub root: Option<bool>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -249,7 +260,12 @@ fn app_logs(dir: &Path) -> Vec<PathBuf> {
     logs
 }
 
-fn readme(state: &str, files: &[String], removed: &BTreeMap<&'static str, usize>) -> String {
+fn readme(
+    state: &str,
+    files: &[String],
+    removed: &BTreeMap<&'static str, usize>,
+    root: Option<bool>,
+) -> String {
     let mut out = format!(
         "Log saved by Raito Kernel Uploader {} with the phone in {}.\n\
          Only commands that read were run; nothing on the phone was changed.\n\n\
@@ -263,6 +279,11 @@ fn readme(state: &str, files: &[String], removed: &BTreeMap<&'static str, usize>
     );
     for f in files {
         out.push_str(&format!("  {f}\n"));
+    }
+    match root {
+        Some(true) => out.push_str("\nRoot was used to read modules.txt and kernel.txt.\n"),
+        Some(false) => out.push_str(&format!("\n{ROOT_DENIED}\n")),
+        None => {}
     }
     out.push_str("\nRemoved before saving (replaced with <serial>, <imei>, <email>, <phone>, <mac>, <wifi>, <ip>, <iccid>):\n");
     if removed.is_empty() {
@@ -285,6 +306,7 @@ pub fn save(
     state: &str,
     dir: &Path,
     logs_dir: &Path,
+    use_root: bool,
     mut progress: impl FnMut(&str, f32),
 ) -> Result<Saved, String> {
     let items = match state {
@@ -319,10 +341,29 @@ pub fn save(
         recovery_text(&getprop)
     };
     entries.push(("phone.txt".into(), redactor.clean(&summary)));
+    // Recovery'de adb zaten root'tur; modüller oradaki listede.
+    let mut root = None;
+    if use_root && state == "device" {
+        progress(
+            "Reading the root modules (allow root on the phone if asked)",
+            0.0,
+        );
+        let text = shell(adb, &format!("su -c '{MODULES}'"));
+        let given = text.contains("uid=0");
+        let text = if given {
+            text
+        } else {
+            format!("{ROOT_DENIED}\n\n{text}")
+        };
+        entries.push(("modules.txt".into(), redactor.clean(&text)));
+        root = Some(given);
+    }
     for (i, (name, command)) in items.iter().enumerate() {
         progress(&format!("Reading {name}"), (i + 1) as f32 / total as f32);
         let text = if *name == "getprop.txt" {
             getprop.clone()
+        } else if *name == "kernel.txt" && root == Some(true) {
+            shell(adb, "su -c 'dmesg'")
         } else {
             shell(adb, command)
         };
@@ -351,7 +392,7 @@ pub fn save(
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("raito-log-{stamp}.zip"));
     let names: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
-    let note = readme(state, &names, &redactor.removed);
+    let note = readme(state, &names, &redactor.removed, root);
     write_zip(
         &path,
         std::iter::once(("README.txt".to_string(), note)).chain(entries),
@@ -362,6 +403,7 @@ pub fn save(
         path,
         files: names.len() + 1,
         removed: redactor.removed,
+        root,
     })
 }
 
@@ -476,10 +518,22 @@ mod tests {
             "device",
             &["phone.txt".into(), "logcat.txt".into()],
             &removed,
+            None,
         );
         assert!(text.contains("in Android"));
+        assert!(!text.contains("oot"), "{text}");
         assert!(text.contains("  logcat.txt\n"));
         assert!(text.contains("e-mail addresses: 2"));
-        assert!(readme("recovery", &[], &BTreeMap::new()).contains("nothing was found"));
+        assert!(readme("recovery", &[], &BTreeMap::new(), None).contains("nothing was found"));
+        assert!(readme("device", &[], &removed, Some(true)).contains("Root was used"));
+        assert!(readme("device", &[], &removed, Some(false)).contains("allow root for Shell"));
+    }
+
+    #[test]
+    fn module_script_fits_in_su_quotes_and_only_reads() {
+        assert!(!MODULES.contains('\'') && !MODULES.contains('"'));
+        for word in [" rm ", " mv ", " cp ", "ksud", "touch", "setprop", "chmod"] {
+            assert!(!MODULES.contains(word), "{word}");
+        }
     }
 }
