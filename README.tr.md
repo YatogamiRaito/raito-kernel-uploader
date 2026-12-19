@@ -10,8 +10,12 @@ English: [README.md](README.md)
 
 Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:
 
-- `raito-kernel-uploader.exe`'ye çift tıklayın (yanındaki zip'i bulur ya da pencereye sürüklemenizi ister), veya
-- terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip`
+- `raito-kernel-uploader.exe`'ye çift tıklayın: bir pencere açılır, yanındaki zip'i seçer ya da zip'i pencereye (veya
+  doğrudan exe'nin üzerine) bırakırsınız. **Check the zip and the phone** düğmesine basın; telefon yeniden başlamadan
+  önce bir kez daha sorulur, veya
+- terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip` (pencere açılmaz, eskisi gibi çalışır)
+
+Pencereyi terminalden açmak için: `raito-kernel-uploader gui` (Windows, Linux ve macOS).
 
 `-Zip <dosya>` da çalışır. Seçenekler ve ayrıntılar için [README.md](README.md).
 
@@ -39,6 +43,9 @@ cargo test                                              # birim + sahte adb ile 
 cargo build --release --target x86_64-pc-windows-gnu   # Linux'tan Windows exe (mingw-w64 gerekir)
 ```
 
+Pencere (`src/gui.rs`, egui) ve konsol aynı kurulum akışının iki ön yüzüdür; `installer.rs` kullanıcıyla yalnızca
+`ui.rs` içindeki `Frontend` trait'i üzerinden konuşur. Sahte adb: `examples/fake_adb.rs`.
+
 `RAITO_UPLOADER_TIME_SCALE` ortam değişkeni yalnızca testlerde bekleme sürelerini kısaltır.
 
 ## Yol haritası
@@ -48,4 +55,4 @@ cargo build --release --target x86_64-pc-windows-gnu   # Linux'tan Windows exe (
 - macOS USB tanılaması (IOKit), imzalı/notarize derlemeler.
 - Linux için udev kuralını kurma önerisi.
 - İmzalı Windows exe ve GitHub Releases'a ekleyen sürüm iş akışı.
-- Çeviriler (önce Türkçe) ve aynı çekirdeğin üstünde isteğe bağlı bir arayüz.
+- Çeviriler (önce Türkçe).

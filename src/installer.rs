@@ -10,14 +10,22 @@ use crate::dirty_flash::{self, Outcome, PhoneFacts, ReleaseInfo};
 use crate::error::{AppError, Result, fail};
 use crate::platform::Platform;
 use crate::tools;
-use crate::ui::{Throttle, Ui, human_bytes};
+use crate::ui::{Fact, Throttle, Ui, human_bytes};
 use crate::usb;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-const TOTAL_STEPS: u8 = 6;
+/// Adım başlıkları; pencere bunları baştan listeler.
+pub const STEP_TITLES: [&str; 6] = [
+    "Checking the files and this computer",
+    "Android platform-tools (adb)",
+    "Verifying the release zip",
+    "Finding the phone",
+    "Recovery and sideload mode",
+    "Sending the release",
+];
 /// PowerShell'in 1GB sabiti (1024^3).
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Ek: bu seviyenin altında pil uyarısı verilir.
@@ -130,6 +138,13 @@ pub fn transfer_too_fast(zip_bytes: u64, seconds: f64) -> bool {
     zip_bytes > GIB && seconds < 30.0
 }
 
+/// Ek: `adb sideload` ilerleme satırındaki yüzde: `serving: 'x.zip'  (~47%)`.
+pub fn transfer_percent(text: &str) -> Option<u8> {
+    let rest = &text[text.rfind("(~")? + 2..];
+    let percent: u32 = rest[..rest.find("%)")?].trim().parse().ok()?;
+    Some(percent.min(100) as u8)
+}
+
 /// Ek: `dumpsys battery` çıktısından "level: N".
 pub fn parse_battery_level(lines: &[String]) -> Option<u8> {
     lines.iter().find_map(|l| {
@@ -183,19 +198,24 @@ impl<'a> Installer<'a> {
         }
     }
 
+    fn step(&self, number: u8) {
+        let title = STEP_TITLES[usize::from(number) - 1];
+        self.ui.step(number, STEP_TITLES.len() as u8, title);
+    }
+
     pub fn run(&self) -> Result<()> {
         let ui = self.ui;
 
         // ---- [1/6] Ek: ön kontroller -------------------------------------------------------
-        ui.step(1, TOTAL_STEPS, "Checking the files and this computer");
+        self.step(1);
         let (zip, sha_file, expected) = self.preflight()?;
 
         // ---- [2/6] install.ps1 "# 1. adb" ----------------------------------------------------
-        ui.step(2, TOTAL_STEPS, "Android platform-tools (adb)");
+        self.step(2);
         let adb_path =
             tools::locate_or_install_adb(ui, self.platform, &self.here, self.opts.adb.as_deref())?;
         ui.say(&format!("Using adb: {}", adb_path.display()));
-        let adb = Adb::new(adb_path);
+        let adb = Adb::new(adb_path).hide_windows(ui.captures_output());
         // Ek: adb gerçekten çalışıyor mu? (Bozuk indirme / antivirüs engeli burada yakalanır.)
         match adb.version() {
             Some(v) => ui.plain(&format!("    {v}")),
@@ -217,17 +237,18 @@ impl<'a> Installer<'a> {
         ui.blank();
 
         // ---- [3/6] install.ps1 "# 2. zip + checksum" -----------------------------------------
-        ui.step(3, TOTAL_STEPS, "Verifying the release zip");
+        self.step(3);
         self.verify_checksum(&zip, &sha_file, &expected)?;
         // Ek: dirty flash kontrolü için zip'teki kernel seviyesi ve Android sürümü.
         let release = dirty_flash::read_release_info(&zip);
         self.show_release_info(&release);
 
         // ---- [4/6] install.ps1 "# 3. device" -------------------------------------------------
-        ui.step(4, TOTAL_STEPS, "Finding the phone");
+        self.step(4);
         let state = self.find_phone(&adb)?;
         ui.say(&format!("Phone state: {state}"));
         let model = self.check_model(&adb, &state)?;
+        ui.fact(Fact::Phone, &model);
         self.check_battery(&adb, &state)?;
         // Ek: kurulu ROM'u Android'deyken oku. Stok ya da başka bir ROM ise telefon yeniden başlatılmadan durulur;
         // kernel seviyesi recovery'de okunur ve son karar sideload'dan hemen önce verilir.
@@ -259,12 +280,12 @@ impl<'a> Installer<'a> {
         }
 
         // ---- [5/6] install.ps1 "# 4. recovery + sideload" ------------------------------------
-        ui.step(5, TOTAL_STEPS, "Recovery and sideload mode");
+        self.step(5);
         let (state, rec_kind) = self.enter_sideload(&adb, state, &mut facts, &release)?;
         debug_assert!(is(&state, "sideload"));
 
         // ---- [6/6] Gönderim ------------------------------------------------------------------
-        ui.step(6, TOTAL_STEPS, "Sending the release");
+        self.step(6);
         self.send(&adb, &zip, zip_bytes, rec_kind)?;
         Ok(())
     }
@@ -371,13 +392,17 @@ impl<'a> Installer<'a> {
         let actual = checksum::sha256_file(zip, |done, total| {
             if throttle.ready() && total > 0 {
                 let secs = started.elapsed().as_secs_f64().max(0.001);
-                ui.progress(&format!(
-                    "{:>3}%  {} / {}  ({}/s)",
-                    done * 100 / total,
-                    human_bytes(done),
-                    human_bytes(total),
-                    human_bytes((done as f64 / secs) as u64)
-                ));
+                ui.progress_at(
+                    &format!(
+                        "{:>3}%  {} / {}  ({}/s)",
+                        done * 100 / total,
+                        human_bytes(done),
+                        human_bytes(total),
+                        human_bytes((done as f64 / secs) as u64)
+                    ),
+                    done,
+                    total,
+                );
             }
         })
         .map_err(|e| AppError::Fail(format!("Cannot read {}: {e}", zip.display())))?;
@@ -402,14 +427,11 @@ impl<'a> Installer<'a> {
             }
             // Ek: başarısız olmadan önce USB'de ne görüldüğünü göster ve etkileşimliyse yeniden denet.
             usb::show_diagnosis(ui, self.platform, adb);
-            if attempts >= 5 || !interactive() {
+            if attempts >= 5 || !ui.interactive() {
                 return fail(no_phone);
             }
             ui.yellow(&format!("    {no_phone}"));
-            if ui
-                .read_line("Connect the phone, then press Enter to look again (Ctrl+C cancels)")
-                .is_none()
-            {
+            if !ui.retry("Connect the phone") {
                 return fail(no_phone);
             }
         }
@@ -479,7 +501,10 @@ impl<'a> Installer<'a> {
             ui.yellow("The phone is already in sideload mode, so its model cannot be read.");
             // "yes" değil model adı sorulur: OrangeFox'un Format Data'sı da "yes" ister ve güncelleme asla formatlamamalı.
             let answer = ui
-                .read_line("Type the model from the phone's label or Settings > About phone (G780G or G781B)")
+                .choose(
+                    "the model from the phone's label or Settings > About phone",
+                    &["G780G", "G781B"],
+                )
                 .unwrap_or_default();
             let answer = normalize_model_answer(&answer);
             if answer != "G780G" && answer != "G781B" {
@@ -512,6 +537,9 @@ impl<'a> Installer<'a> {
         } else {
             None
         };
+        if let Some(l) = level {
+            self.ui.fact(Fact::Battery, &format!("{l}%"));
+        }
         match level {
             Some(l) if l < LOW_BATTERY_PERCENT => {
                 self.ui.yellow(&format!(
@@ -520,7 +548,7 @@ impl<'a> Installer<'a> {
                 self.ui.yellow(&format!(
                     "    charge it to at least {LOW_BATTERY_PERCENT}% first, or keep it on the charger."
                 ));
-                if !self.ui.confirm_enter("Continue with a low battery?") {
+                if !self.ui.confirm_risky("Continue with a low battery?") {
                     return Err(AppError::Cancelled);
                 }
             }
@@ -542,7 +570,13 @@ impl<'a> Installer<'a> {
 
         if !is(&state, "recovery") && !is(&state, "sideload") {
             ui.say("Rebooting to recovery");
-            let _ = adb.run_inherit(&["reboot", "recovery"]);
+            if ui.captures_output() {
+                for line in adb.lines(&["reboot", "recovery"]) {
+                    ui.plain(&format!("    {line}"));
+                }
+            } else {
+                let _ = adb.run_inherit(&["reboot", "recovery"]);
+            }
             state = wait_for_state(
                 adb,
                 secs(3),
@@ -566,6 +600,9 @@ impl<'a> Installer<'a> {
                 "if [ -x /system/bin/skyward ]; then echo skyward; elif command -v twrp >/dev/null; then echo orangefox; else echo unknown; fi",
             ]);
             rec_kind = recovery_kind_from_probe(&probe);
+            if rec_kind != RecoveryKind::Unknown {
+                ui.fact(Fact::Recovery, rec_kind.display_name());
+            }
             // Ek: boot bölümünün başlığı ve /data durumu yalnızca recovery'nin root kabuğunda okunur.
             dirty_flash::apply_recovery_probe(
                 &adb.lines(&["shell", dirty_flash::RECOVERY_PROBE]),
@@ -667,9 +704,12 @@ impl<'a> Installer<'a> {
         let facts =
             dirty_flash::parse_android_probe(&adb.lines(&["shell", dirty_flash::ANDROID_PROBE]));
         match facts.android {
-            Some(a) => self
-                .ui
-                .say(&format!("Installed ROM: {} (Android {a})", facts.rom)),
+            Some(a) => {
+                self.ui
+                    .say(&format!("Installed ROM: {} (Android {a})", facts.rom));
+                self.ui
+                    .fact(Fact::InstalledRom, &format!("{} (Android {a})", facts.rom));
+            }
             None => self
                 .ui
                 .yellow("    The installed ROM could not be read (getprop gave no answer)."),
@@ -681,6 +721,7 @@ impl<'a> Installer<'a> {
     /// "bilinmiyor" ise Format Data'yı önerir ve onay ister. Bu uygulama hiçbir şeyi formatlamaz.
     fn dirty_flash_gate(&self, verdict: &dirty_flash::Verdict) -> Result<()> {
         let ui = self.ui;
+        ui.verdict(verdict);
         match verdict.outcome {
             Outcome::Supported => {
                 ui.say("Dirty flash check: OK, your apps and data are kept");
@@ -716,7 +757,7 @@ impl<'a> Installer<'a> {
                 ui.yellow(&format!("    {how}"));
                 if self
                     .ui
-                    .confirm_enter("Continue without Format Data? Your data may be lost")
+                    .confirm_risky("Continue without Format Data? Your data may be lost.")
                 {
                     Ok(())
                 } else {
@@ -735,9 +776,19 @@ impl<'a> Installer<'a> {
         ui.yellow("    Do not unplug the cable, close this window or touch the phone until this finishes.");
 
         let send_start = Instant::now();
-        let rc = adb
-            .sideload(zip)
-            .map_err(|e| AppError::Fail(format!("Could not start adb sideload: {e}")))?;
+        let sent = if ui.captures_output() {
+            adb.sideload_captured(zip, |text| match transfer_percent(text) {
+                Some(p) => ui.progress_at(
+                    &format!("{p}% of the zip read by the phone"),
+                    u64::from(p),
+                    100,
+                ),
+                None => ui.plain(&format!("    {text}")),
+            })
+        } else {
+            adb.sideload(zip)
+        };
+        let rc = sent.map_err(|e| AppError::Fail(format!("Could not start adb sideload: {e}")))?;
         let send_seconds = send_start.elapsed().as_secs_f64();
         ui.plain(&format!(
             "    adb finished with exit code {rc} after {} seconds.",
@@ -779,11 +830,6 @@ impl<'a> Installer<'a> {
     }
 }
 
-fn interactive() -> bool {
-    use std::io::IsTerminal;
-    std::io::stdin().is_terminal()
-}
-
 pub fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -791,7 +837,7 @@ pub fn file_name(path: &Path) -> String {
 }
 
 /// Windows'ta canonicalize `\\?\C:\...` döndürür; kullanıcıya ve adb'ye düz yol verilir (Resolve-Path gibi).
-fn strip_verbatim(path: PathBuf) -> PathBuf {
+pub fn strip_verbatim(path: PathBuf) -> PathBuf {
     let s = path.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{rest}"))
@@ -856,6 +902,17 @@ mod tests {
         assert!(transfer_too_fast(3 * GIB, 5.0));
         assert!(!transfer_too_fast(3 * GIB, 30.0));
         assert!(!transfer_too_fast(GIB, 1.0)); // tam 1GB: "-gt 1GB" değil
+    }
+
+    #[test]
+    fn transfer_percent_parsed() {
+        assert_eq!(
+            transfer_percent("serving: 'a (1).zip'  (~47%)    "),
+            Some(47)
+        );
+        assert_eq!(transfer_percent("serving: 'a.zip'  (~130%)"), Some(100));
+        assert_eq!(transfer_percent("Total xfer: 1.00x"), None);
+        assert_eq!(transfer_percent("adb: failed to read command"), None);
     }
 
     #[test]

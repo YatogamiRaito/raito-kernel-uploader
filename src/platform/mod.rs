@@ -59,6 +59,17 @@ pub trait Platform: Sync {
         false
     }
 
+    /// Uygulama masaüstünden mi açıldı (çift tık, exe'nin üzerine zip bırakma)? Öyleyse pencere açılır.
+    fn opened_from_desktop(&self) -> bool {
+        false
+    }
+
+    /// Yalnızca bu sürece ait konsol penceresini bırakır (pencere açılınca arkada boş konsol kalmasın).
+    fn detach_console(&self) {}
+
+    /// Konsol yoksa açar: pencere açılamadığında kurulum konsolda sürer.
+    fn ensure_console(&self) {}
+
     /// İndirilen adb'yi çalıştırılabilir yapar (Unix: chmod +x).
     fn make_executable(&self, _path: &Path) -> std::io::Result<()> {
         Ok(())

@@ -5,6 +5,7 @@ mod adb;
 mod checksum;
 mod dirty_flash;
 mod error;
+mod gui;
 mod installer;
 mod platform;
 mod rom;
@@ -14,11 +15,12 @@ mod usb;
 
 use clap::{Args, Parser, Subcommand};
 use error::AppError;
+use platform::Platform;
 use std::ffi::OsString;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use ui::Ui;
+use ui::{Console, Ui};
 
 #[derive(Parser)]
 #[command(
@@ -42,6 +44,8 @@ struct Cli {
 enum Command {
     /// Install a release zip (the default when a zip is given directly)
     Install(InstallArgs),
+    /// Open the window (the default when the app is double-clicked on Windows)
+    Gui(InstallArgs),
     /// Download the latest ROM release (not available yet; see the roadmap)
     DownloadRom,
 }
@@ -183,25 +187,9 @@ fn log_file_name() -> String {
     format!("raito-kernel-uploader-{secs}.log")
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse_from(powershell_compatible_args());
-    let platform = platform::current();
-
-    let (args, download_rom) = match cli.command {
-        Some(Command::Install(a)) => (a, false),
-        Some(Command::DownloadRom) => (InstallArgs::default(), true),
-        None => (cli.install, false),
-    };
-
-    let color = !args.no_color
-        && std::env::var_os("NO_COLOR").is_none()
-        && std::io::stdout().is_terminal()
-        && platform.enable_ansi();
-    let mut ui = Ui::new(color, args.yes);
-    let here = app_dir();
-
-    // Log klasörü: uygulama klasörü yazılabiliyorsa orası, değilse kullanıcı veri klasörü, o da yoksa geçici klasör.
-    let log_dir = [
+/// Log klasörü: uygulama klasörü yazılabiliyorsa orası, değilse kullanıcı veri klasörü, o da yoksa geçici klasör.
+pub(crate) fn open_log(ui: &mut Ui, platform: &dyn Platform, here: &Path) {
+    let dir = [
         Some(here.join("logs")),
         platform.user_data_dir().map(|d| d.join("logs")),
     ]
@@ -209,7 +197,68 @@ fn main() -> ExitCode {
     .flatten()
     .find(|d| tools::is_writable_dir(d))
     .unwrap_or_else(std::env::temp_dir);
-    ui.open_log(&log_dir, &log_file_name());
+    ui.open_log(&dir, &log_file_name());
+}
+
+/// Pencereyi açar. Açılamazsa (ör. OpenGL sürücüsü yok) None döner ve kurulum konsolda sürer.
+fn run_gui(platform: &'static dyn Platform, args: &InstallArgs, here: &Path) -> Option<ExitCode> {
+    let zip = args.zip.clone().or_else(|| args.zip_positional.clone());
+    let mut found = find_release_zips(&[here.to_path_buf()]);
+    let opts = gui::Options {
+        // Yanında tek bir sürüm zip'i varsa seçili gelir; kurulum yine düğmeyle başlar.
+        zip: zip.or_else(|| (found.len() == 1).then(|| installer::strip_verbatim(found.remove(0)))),
+        adb: args.adb.clone(),
+        ignore_dirty_flash_check: args.ignore_dirty_flash_check,
+        here: here.to_path_buf(),
+    };
+    match gui::run(platform, opts) {
+        Ok(()) => Some(ExitCode::SUCCESS),
+        Err(e) if e.opened => {
+            platform.ensure_console();
+            eprintln!("The window closed because of an error: {}", e.message);
+            Some(ExitCode::from(1))
+        }
+        Err(e) => {
+            platform.ensure_console();
+            println!(
+                "The window could not be opened ({}). Continuing here instead.",
+                e.message
+            );
+            None
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse_from(powershell_compatible_args());
+    let platform = platform::current();
+    let here = app_dir();
+
+    let (args, download_rom, window) = match cli.command {
+        Some(Command::Install(a)) => (a, false, false),
+        Some(Command::Gui(a)) => (a, false, true),
+        Some(Command::DownloadRom) => (InstallArgs::default(), true, false),
+        None => {
+            let a = cli.install;
+            // Konsola özgü bir seçenek verildiyse çift tık benzeri açılışta da konsolda kalınır.
+            let window = platform.opened_from_desktop() && !a.yes && !a.no_pause && !a.no_color;
+            (a, false, window)
+        }
+    };
+    if window {
+        if let Some(code) = run_gui(platform, &args, &here) {
+            return code;
+        }
+    } else if platform.opened_from_desktop() {
+        platform.ensure_console();
+    }
+
+    let color = !args.no_color
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::io::stdout().is_terminal()
+        && platform.enable_ansi();
+    let mut ui = Ui::new(Box::new(Console::new(color, args.yes)));
+    open_log(&mut ui, platform, &here);
 
     let result = if download_rom {
         use rom::RomSource;

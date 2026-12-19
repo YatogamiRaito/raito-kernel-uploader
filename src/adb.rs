@@ -4,11 +4,14 @@
 //! satırları ayırıcısız birleştirilir (`-join ''`) ve baştaki/sondaki boşluk kırpılır. Hata (adb
 //! başlatılamadı, telefon yeniden başlıyor) betiği durdurmaz; boş metin döner.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 
 pub struct Adb {
     path: PathBuf,
+    hide_windows: bool,
 }
 
 /// `adb devices` çıktısındaki bir satır.
@@ -20,15 +23,37 @@ pub struct DeviceEntry {
 
 impl Adb {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Adb { path: path.into() }
+        Adb {
+            path: path.into(),
+            hide_windows: false,
+        }
+    }
+
+    /// Grafik arayüzde uygulamanın konsolu yoktur; Windows her adb çağrısı için yeni bir konsol penceresi
+    /// açmasın diye pencere gizlenir. Diğer sistemlerde etkisi yok.
+    pub fn hide_windows(mut self, hide: bool) -> Self {
+        self.hide_windows = hide;
+        self
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn command(&self, args: &[&str]) -> Command {
+    fn base_command(&self) -> Command {
+        #[allow(unused_mut)]
         let mut cmd = Command::new(&self.path);
+        #[cfg(windows)]
+        if self.hide_windows {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = self.base_command();
         cmd.args(args).stdin(Stdio::null());
         cmd
     }
@@ -76,7 +101,8 @@ impl Adb {
 
     /// `adb sideload <zip>`: ilerleme doğrudan konsola akar. Yol OsStr olarak geçer (Türkçe karakterli yollar için).
     pub fn sideload(&self, zip: &Path) -> std::io::Result<i32> {
-        let status = Command::new(&self.path)
+        let status = self
+            .base_command()
             .arg("sideload")
             .arg(zip)
             .stdin(Stdio::null())
@@ -84,6 +110,35 @@ impl Adb {
             .stderr(Stdio::inherit())
             .status()?;
         Ok(status.code().unwrap_or(-1))
+    }
+
+    /// `sideload` gibi, ama çıktısı konsola değil `on_text`'e gider. adb ilerlemeyi `\r` ile aynı satıra
+    /// yazdığı için her `\r` ya da `\n` bir metin parçasını bitirir. stdout ve stderr birlikte okunur.
+    pub fn sideload_captured(
+        &self,
+        zip: &Path,
+        mut on_text: impl FnMut(&str),
+    ) -> std::io::Result<i32> {
+        let mut child = self
+            .base_command()
+            .arg("sideload")
+            .arg(zip)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let (tx, rx) = mpsc::channel();
+        if let Some(out) = child.stdout.take() {
+            forward_text(out, tx.clone());
+        }
+        if let Some(err) = child.stderr.take() {
+            forward_text(err, tx);
+        }
+        // İki okuyucu da bitince (adb kapanınca) kanal kapanır ve döngü sona erer.
+        for text in rx {
+            on_text(&text);
+        }
+        Ok(child.wait()?.code().unwrap_or(-1))
     }
 
     /// `adb version` ilk satırı. adb hiç çalışmıyorsa None (ek kontrol).
@@ -107,6 +162,39 @@ impl Adb {
     pub fn devices(&self) -> Vec<DeviceEntry> {
         parse_devices(&self.lines(&["devices"]))
     }
+}
+
+/// Akışı ayrı bir iş parçacığında okur; boş olmayan her `\r`/`\n` parçasını kanala verir.
+fn forward_text(mut from: impl Read + Send + 'static, to: mpsc::Sender<String>) {
+    std::thread::spawn(move || {
+        let mut pending = Vec::new();
+        let mut buf = [0u8; 4096];
+        let send = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes).trim().to_string();
+            if !text.is_empty() {
+                let _ = to.send(text);
+            }
+        };
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            for &b in &buf[..n] {
+                if b == b'\r' || b == b'\n' {
+                    send(&pending);
+                    pending.clear();
+                } else {
+                    pending.push(b);
+                }
+            }
+            // İlerleme satırı bir sonraki '\r'yi beklemeden gösterilsin.
+            if pending.trim_ascii_end().ends_with(b"%)") {
+                send(&pending);
+                pending.clear();
+            }
+        }
+        send(&pending);
+    });
 }
 
 /// PowerShell'in `(dizi -join '').Trim()` davranışı.
@@ -147,6 +235,22 @@ mod tests {
         assert_eq!(join_like_powershell(&v(&["  recovery  "])), "recovery");
         assert_eq!(join_like_powershell(&v(&["a", "b", " rc=0 "])), "ab rc=0");
         assert_eq!(join_like_powershell(&[]), "");
+    }
+
+    #[test]
+    fn progress_is_split_on_carriage_returns() {
+        let (tx, rx) = mpsc::channel();
+        let out: &[u8] =
+            b"\rserving: 'a.zip'  (~0%)    \rserving: 'a.zip'  (~1%)    \r\nTotal xfer: 1.00x";
+        forward_text(out, tx);
+        assert_eq!(
+            rx.iter().collect::<Vec<_>>(),
+            [
+                "serving: 'a.zip'  (~0%)",
+                "serving: 'a.zip'  (~1%)",
+                "Total xfer: 1.00x"
+            ]
+        );
     }
 
     #[test]

@@ -1,9 +1,11 @@
-//! Konsol çıktısı, renkler, kullanıcıdan girdi alma ve log dosyası.
+//! Kurulum akışının kullanıcıyla konuştuğu katman ve log dosyası.
 //!
-//! install.ps1'deki `Say` (==> camgöbeği), `Fail` (ERROR: kırmızı) ve `Write-Host -ForegroundColor`
-//! çağrılarının karşılığı burada. Her satır ayrıca renksiz olarak log dosyasına yazılır; böylece kullanıcı
-//! bir GitHub issue'suna çıktının tamamını ekleyebilir.
+//! `Ui`, install.ps1'deki `Say` (==> camgöbeği), `Fail` (ERROR: kırmızı) ve `Write-Host -ForegroundColor`
+//! çağrılarının karşılığıdır. Nereye yazılacağını bir `Frontend` belirler: `Console` (bu dosya) ya da grafik
+//! pencere (gui.rs). Her satır ayrıca renksiz olarak log dosyasına yazılır; böylece kullanıcı bir GitHub
+//! issue'suna çıktının tamamını ekleyebilir.
 
+use crate::dirty_flash::Verdict;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -31,22 +33,161 @@ impl Color {
     }
 }
 
-pub struct Ui {
+/// Kurulum sırasında öğrenilenler. Konsolda zaten satır olarak yazılır; pencere bunları kartlarda gösterir.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fact {
+    Phone,
+    Battery,
+    InstalledRom,
+    Recovery,
+}
+
+/// Kurulum akışının çıktısını gösteren ve sorularını soran taraf.
+pub trait Frontend: Send + Sync {
+    fn line(&self, text: &str, color: Color);
+
+    /// Adım başlığı.
+    fn step(&self, number: u8, total: u8, title: &str);
+
+    /// Geçici ilerleme bilgisi; `fraction` biliniyorsa 0.0 - 1.0.
+    fn progress(&self, text: &str, fraction: Option<f32>);
+
+    /// Bir satır metin ister (yalnızca konsol). Cevap alınamazsa None.
+    fn read_line(&self, _prompt: &str) -> Option<String> {
+        None
+    }
+
+    /// `what` ile anlatılan şeyi ("the model from ...") seçeneklerden ister.
+    fn choose(&self, what: &str, options: &[&str]) -> Option<String>;
+
+    /// Kullanıcı `what`ı yaptıktan sonra yeniden denensin mi?
+    fn retry(&self, what: &str) -> bool;
+
+    /// Devam onayı. `risky`: devam etmek veri ya da telefon için riskli.
+    fn confirm(&self, what: &str, risky: bool) -> bool;
+
+    /// Kullanıcı sorulara cevap verebilir mi?
+    fn interactive(&self) -> bool;
+
+    /// true: adb'nin çıktısı yakalanıp buraya verilir. false: adb doğrudan konsola yazar.
+    fn captures_output(&self) -> bool {
+        false
+    }
+
+    fn fact(&self, _fact: Fact, _value: &str) {}
+
+    fn verdict(&self, _verdict: &Verdict) {}
+}
+
+/// Terminal çıktısı: renkler, aynı satırı güncelleyen ilerleme ve stdin'den cevap.
+pub struct Console {
     color: bool,
     assume_yes: bool,
-    log: Mutex<Option<File>>,
-    log_path: Option<PathBuf>,
     progress_shown: Mutex<bool>,
 }
 
-impl Ui {
+impl Console {
     pub fn new(color: bool, assume_yes: bool) -> Self {
-        Ui {
+        Console {
             color,
             assume_yes,
+            progress_shown: Mutex::new(false),
+        }
+    }
+
+    /// Yarım kalmış bir ilerleme satırı varsa yeni satıra geçer.
+    fn end_progress(&self) {
+        let mut shown = self
+            .progress_shown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *shown {
+            println!();
+            *shown = false;
+        }
+    }
+}
+
+impl Frontend for Console {
+    fn line(&self, text: &str, color: Color) {
+        self.end_progress();
+        if self.color && color != Color::Plain {
+            println!("{}{}\x1b[0m", color.ansi(), text);
+        } else {
+            println!("{text}");
+        }
+        let _ = io::stdout().flush();
+    }
+
+    fn step(&self, number: u8, total: u8, title: &str) {
+        self.line("", Color::Plain);
+        self.line(&format!("[{number}/{total}] {title}"), Color::Green);
+    }
+
+    /// Aynı satırı günceller. Yalnızca terminalde gösterilir.
+    fn progress(&self, text: &str, _fraction: Option<f32>) {
+        if !io::stdout().is_terminal() {
+            return;
+        }
+        print!("\r    {text}\x1b[K");
+        let _ = io::stdout().flush();
+        *self
+            .progress_shown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = true;
+    }
+
+    /// Read-Host karşılığı: "<prompt>: " yazar ve bir satır okur. stdin kapalıysa None döner.
+    fn read_line(&self, prompt: &str) -> Option<String> {
+        self.end_progress();
+        print!("{prompt}: ");
+        let _ = io::stdout().flush();
+        let mut buf = String::new();
+        match io::stdin().lock().read_line(&mut buf) {
+            Ok(0) | Err(_) => None,
+            Ok(_) => Some(buf.trim_end_matches(['\r', '\n']).to_string()),
+        }
+    }
+
+    fn choose(&self, what: &str, options: &[&str]) -> Option<String> {
+        self.read_line(&format!("Type {what} ({})", options.join(" or ")))
+    }
+
+    fn retry(&self, what: &str) -> bool {
+        self.read_line(&format!(
+            "{what}, then press Enter to look again (Ctrl+C cancels)"
+        ))
+        .is_some()
+    }
+
+    /// Devam etmek için Enter ister. Bilerek "yes" yazdırılmaz: OrangeFox'un Format Data ekranı da
+    /// "yes" ister ve bir güncelleme asla formatlamamalı (install.ps1'deki model sorusuyla aynı gerekçe).
+    /// `--yes` verildiyse veya stdin bir terminal değilse (otomasyon) sormadan devam eder.
+    fn confirm(&self, what: &str, _risky: bool) -> bool {
+        if self.assume_yes || !io::stdin().is_terminal() {
+            return true;
+        }
+        self.read_line(&format!("{what} Press Enter to continue (Ctrl+C cancels)"))
+            .is_some()
+    }
+
+    fn interactive(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+}
+
+pub struct Ui {
+    front: Box<dyn Frontend>,
+    log: Mutex<Option<File>>,
+    log_path: Option<PathBuf>,
+}
+
+impl Ui {
+    pub fn new(front: Box<dyn Frontend>) -> Self {
+        Ui {
+            front,
             log: Mutex::new(None),
             log_path: None,
-            progress_shown: Mutex::new(false),
         }
     }
 
@@ -72,27 +213,9 @@ impl Ui {
         }
     }
 
-    /// Yarım kalmış bir ilerleme satırı varsa yeni satıra geçer.
-    fn end_progress(&self) {
-        let mut shown = self
-            .progress_shown
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if *shown {
-            println!();
-            *shown = false;
-        }
-    }
-
     /// Write-Host karşılığı: tek satır, isteğe bağlı renkli.
     pub fn line(&self, text: &str, color: Color) {
-        self.end_progress();
-        if self.color && color != Color::Plain {
-            println!("{}{}\x1b[0m", color.ansi(), text);
-        } else {
-            println!("{text}");
-        }
-        let _ = io::stdout().flush();
+        self.front.line(text, color);
         self.write_log(text);
     }
 
@@ -124,51 +247,72 @@ impl Ui {
 
     /// Kurulumun adım başlığı (install.ps1'de yoktu; kullanıcı nerede olduğunu görsün diye eklendi).
     pub fn step(&self, number: u8, total: u8, title: &str) {
-        self.blank();
-        self.line(&format!("[{number}/{total}] {title}"), Color::Green);
+        self.front.step(number, total, title);
+        self.write_log(&format!("\n[{number}/{total}] {title}"));
     }
 
-    /// Aynı satırı güncelleyen ilerleme göstergesi. Yalnızca terminalde gösterilir, log'a yazılmaz.
+    /// Geçici ilerleme bilgisi; log'a yazılmaz.
     pub fn progress(&self, text: &str) {
-        if !io::stdout().is_terminal() {
-            return;
-        }
-        print!("\r    {text}\x1b[K");
-        let _ = io::stdout().flush();
-        *self
-            .progress_shown
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = true;
+        self.front.progress(text, None);
     }
 
-    /// Read-Host karşılığı: "<prompt>: " yazar ve bir satır okur. stdin kapalıysa None döner.
+    /// Oranı bilinen ilerleme; log'a yazılmaz.
+    pub fn progress_at(&self, text: &str, done: u64, total: u64) {
+        let fraction = (total > 0).then(|| (done as f64 / total as f64).clamp(0.0, 1.0) as f32);
+        self.front.progress(text, fraction);
+    }
+
+    fn log_answer(&self, prompt: &str, answer: Option<&str>) {
+        self.write_log(&format!("{prompt}: {}", answer.unwrap_or("<no input>")));
+    }
+
     pub fn read_line(&self, prompt: &str) -> Option<String> {
-        self.end_progress();
-        print!("{prompt}: ");
-        let _ = io::stdout().flush();
-        let mut buf = String::new();
-        match io::stdin().lock().read_line(&mut buf) {
-            Ok(0) | Err(_) => {
-                self.write_log(&format!("{prompt}: <no input>"));
-                None
-            }
-            Ok(_) => {
-                let answer = buf.trim_end_matches(['\r', '\n']).to_string();
-                self.write_log(&format!("{prompt}: {answer}"));
-                Some(answer)
-            }
-        }
+        let answer = self.front.read_line(prompt);
+        self.log_answer(prompt, answer.as_deref());
+        answer
     }
 
-    /// Devam etmek için Enter ister. Bilerek "yes" yazdırılmaz: OrangeFox'un Format Data ekranı da
-    /// "yes" ister ve bir güncelleme asla formatlamamalı (install.ps1'deki model sorusuyla aynı gerekçe).
-    /// `--yes` verildiyse veya stdin bir terminal değilse (otomasyon) sormadan devam eder.
+    pub fn choose(&self, what: &str, options: &[&str]) -> Option<String> {
+        let answer = self.front.choose(what, options);
+        self.log_answer(what, answer.as_deref());
+        answer
+    }
+
+    pub fn retry(&self, what: &str) -> bool {
+        let again = self.front.retry(what);
+        self.log_answer(what, Some(if again { "look again" } else { "cancel" }));
+        again
+    }
+
     pub fn confirm_enter(&self, what: &str) -> bool {
-        if self.assume_yes || !io::stdin().is_terminal() {
-            return true;
-        }
-        self.read_line(&format!("{what} Press Enter to continue (Ctrl+C cancels)"))
-            .is_some()
+        self.confirm(what, false)
+    }
+
+    /// Devam etmenin veri ya da telefon için riskli olduğu onaylar.
+    pub fn confirm_risky(&self, what: &str) -> bool {
+        self.confirm(what, true)
+    }
+
+    fn confirm(&self, what: &str, risky: bool) -> bool {
+        let ok = self.front.confirm(what, risky);
+        self.log_answer(what, Some(if ok { "continue" } else { "cancel" }));
+        ok
+    }
+
+    pub fn interactive(&self) -> bool {
+        self.front.interactive()
+    }
+
+    pub fn captures_output(&self) -> bool {
+        self.front.captures_output()
+    }
+
+    pub fn fact(&self, fact: Fact, value: &str) {
+        self.front.fact(fact, value);
+    }
+
+    pub fn verdict(&self, verdict: &Verdict) {
+        self.front.verdict(verdict);
     }
 }
 

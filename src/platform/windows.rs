@@ -5,6 +5,7 @@
 
 use super::{Platform, UsbDevice};
 use std::ffi::OsStr;
+use std::io::IsTerminal;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -17,13 +18,29 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Console::{
-    CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, GetConsoleProcessList,
-    GetStdHandle, STD_OUTPUT_HANDLE, SetConsoleMode,
+    AllocConsole, CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, FreeConsole, GetConsoleMode,
+    GetConsoleProcessList, GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleMode,
 };
 use windows::Win32::UI::Shell::IsUserAnAdmin;
 use windows::core::PCWSTR;
 
 pub struct WindowsPlatform;
+
+/// Bu konsolu kullanan süreç sayısı; konsol yoksa 0.
+fn console_processes() -> u32 {
+    let mut list = [0u32; 4];
+    // SAFETY: dilim uzunluğu çağrıya aktarılır.
+    unsafe { GetConsoleProcessList(&mut list) }
+}
+
+/// Üst süreç stdin vermedi mi? (Gezgin vermez; betik ve servisler boru ya da NUL verir.)
+fn stdin_is_missing() -> bool {
+    // SAFETY: yalnızca bu sürecin tutamacı okunur.
+    match unsafe { GetStdHandle(STD_INPUT_HANDLE) } {
+        Ok(handle) => handle.is_invalid(),
+        Err(_) => true,
+    }
+}
 
 fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
@@ -195,10 +212,31 @@ impl Platform for WindowsPlatform {
 
     /// Konsolu yalnızca bu süreç kullanıyorsa uygulama Gezgin'den çift tıkla açılmıştır.
     fn launched_in_own_console(&self) -> bool {
-        let mut list = [0u32; 4];
-        // SAFETY: dilim uzunluğu çağrıya aktarılır.
-        let count = unsafe { GetConsoleProcessList(&mut list) };
-        count == 1
+        console_processes() == 1
+    }
+
+    /// build.rs'in gömdüğü `consoleAllocationPolicy=detached` sayesinde yeni Windows 11'de çift tıkta konsol hiç
+    /// açılmaz (konsol yok, stdin yok). Eski sürümlerde uygulama kendine ait bir konsolla başlar.
+    fn opened_from_desktop(&self) -> bool {
+        match console_processes() {
+            0 => stdin_is_missing(),
+            1 => std::io::stdin().is_terminal(),
+            _ => false,
+        }
+    }
+
+    fn detach_console(&self) {
+        if self.launched_in_own_console() {
+            // SAFETY: konsolu yalnızca bu süreç kullanıyor.
+            let _ = unsafe { FreeConsole() };
+        }
+    }
+
+    fn ensure_console(&self) {
+        if console_processes() == 0 {
+            // SAFETY: parametresiz; std, tutamaçları her yazmada yeniden sorar.
+            let _ = unsafe { AllocConsole() };
+        }
     }
 
     fn user_data_dir(&self) -> Option<PathBuf> {

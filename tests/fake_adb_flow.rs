@@ -1,43 +1,26 @@
-//! Sahte bir adb ile uçtan uca akış testleri (yalnızca Unix; sahte adb bir bash betiği).
+//! Sahte bir adb ile uçtan uca akış testleri (examples/fake_adb.rs; cargo test onu da derler).
 //!
 //! Sahte adb, durumunu bir klasördeki dosyalardan okur ve her çağrıyı `log` dosyasına yazar. Böylece
 //! install.ps1 ile aynı adb komutlarının aynı sırayla çağrıldığı doğrulanır.
-#![cfg(unix)]
 
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-const FAKE_ADB: &str = r#"#!/bin/bash
-D="$FAKE_ADB_DIR"
-echo "$*" >> "$D/log"
-state=$(cat "$D/state" 2>/dev/null)
-case "$1" in
-  version) echo "Android Debug Bridge version 1.0.41 (fake)";;
-  devices)
-    echo "List of devices attached"
-    if [ -f "$D/devices" ]; then cat "$D/devices"; elif [ -n "$state" ]; then printf 'R58N1\t%s\n' "$state"; fi;;
-  get-state)
-    if [ -n "$state" ]; then echo "$state"; else echo "error: no devices/emulators found" >&2; exit 1; fi;;
-  shell)
-    case "$2" in
-      "getprop ro.boot.bootloader") cat "$D/bootloader";;
-      "dumpsys battery") echo "  level: 80";;
-      cat*capacity) echo 80;;
-      if*) cat "$D/recovery_kind";;
-      "for p in "*) cat "$D/android_probe" 2>/dev/null;;
-      "b=/dev/block/"*) cat "$D/recovery_probe" 2>/dev/null;;
-      "twrp sideload; echo rc=\$?") echo sideload > "$D/state"; echo "rc=0";;
-    esac;;
-  reboot) echo "$2" > "$D/state";;
-  sideload)
-    [ -f "$2" ] || exit 9
-    exit "$(cat "$D/sideload_rc" 2>/dev/null || echo 0)";;
-  kill-server|start-server) ;;
-esac
-"#;
+/// target/<profil>/deps/<bu test> -> target/<profil>/examples/fake_adb
+fn fake_adb() -> PathBuf {
+    let test = std::env::current_exe().unwrap();
+    let adb = test
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join("examples")
+        .join(format!("fake_adb{}", std::env::consts::EXE_SUFFIX));
+    assert!(adb.is_file(), "{} is missing", adb.display());
+    adb
+}
 
 struct Fixture {
     dir: PathBuf,
@@ -50,9 +33,7 @@ impl Fixture {
         let dir = std::env::temp_dir().join(format!("rku-it-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let adb = dir.join("adb");
-        fs::write(&adb, FAKE_ADB).unwrap();
-        fs::set_permissions(&adb, fs::Permissions::from_mode(0o755)).unwrap();
+        let adb = fake_adb();
         fs::write(dir.join("state"), state).unwrap();
         fs::write(dir.join("bootloader"), bootloader).unwrap();
         fs::write(dir.join("recovery_kind"), recovery_kind).unwrap();
@@ -152,12 +133,10 @@ fn boot_header(year: u32, month: u32) -> Vec<u8> {
 }
 
 fn sha256_hex(path: &Path) -> String {
-    let out = Command::new("sha256sum").arg(path).output().unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .to_string()
+    Sha256::digest(fs::read(path).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn stdout(o: &Output) -> String {
@@ -193,7 +172,9 @@ fn android_to_skyward_happy_path() {
         .filter(|l| l != "devices" && l != "version" && !l.contains("dumpsys"))
         .collect();
     // Uygulama yolu canonicalize eder (macOS: /var -> /private/var), beklenen yol da öyle olmalı.
+    // Windows'ta canonicalize'ın eklediği `\\?\` öneki adb'ye verilmez.
     let zip = std::fs::canonicalize(&f.zip).unwrap().display().to_string();
+    let zip = zip.trim_start_matches(r"\\?\");
     assert_eq!(log[0], "get-state", "{log:?}");
     assert_eq!(log[1], "shell getprop ro.boot.bootloader", "{log:?}");
     assert!(log[2].starts_with("shell for p in "), "{log:?}");

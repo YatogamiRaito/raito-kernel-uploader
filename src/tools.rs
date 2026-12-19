@@ -189,7 +189,11 @@ fn download(ui: &Ui, url: &str, dest: &Path) -> io::Result<()> {
         done += n as u64;
         if throttle.ready() {
             match total {
-                Some(t) => ui.progress(&format!("{} / {}", human_bytes(done), human_bytes(t))),
+                Some(t) => ui.progress_at(
+                    &format!("{} / {}", human_bytes(done), human_bytes(t)),
+                    done,
+                    t,
+                ),
                 None => ui.progress(&human_bytes(done)),
             }
         }

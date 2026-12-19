@@ -10,9 +10,10 @@ Türkçe: [README.tr.md](README.tr.md)
 
 Put the release zip and its `.sha256` next to each other, then either
 
-- double-click `raito-kernel-uploader.exe` and follow the prompts (it finds the zip next to it, or asks you to drag it
-  onto the window), or
-- run it from a terminal:
+- double-click `raito-kernel-uploader.exe`: a window opens. It selects the zip next to it, or you drop the zip onto the
+  window (or onto the exe itself). Press **Check the zip and the phone**; you are asked once more before the phone
+  restarts, or
+- run it from a terminal, where it works as before without a window:
 
 ```powershell
 raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip
@@ -28,6 +29,7 @@ raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip
 | `--no-pause` | Do not wait for Enter before the window closes (double-click start on Windows). |
 | `--no-color` | Plain output. `NO_COLOR` is also honoured. |
 | `--ignore-dirty-flash-check` | Continue with a warning even when the dirty flash check says the data would be locked. |
+| `gui` | Opens the window from a terminal, on Windows, Linux and macOS. Takes the same options; `--yes` has no effect there, because the window always asks. |
 | `download-rom` | Reserved for downloading releases (not available yet, see the roadmap). |
 
 Every run writes a log to `logs/` next to the app (or to the user data folder when that is not writable). Attach it
@@ -60,7 +62,9 @@ to a GitHub issue when something goes wrong.
 - A summary and a single confirmation before the phone is touched.
 - Dirty flash check (see below) before anything is sent to the phone.
 - Administrator rights are reported (not needed).
-- On Windows a double-clicked window stays open at the end so the result can be read.
+- The window cannot be closed by accident while the phone restarts or the zip is being sent.
+- If the window cannot open (for example no OpenGL driver), the install continues in a console, which stays open at the
+  end so the result can be read.
 
 ## Dirty flash check
 
@@ -112,8 +116,13 @@ cargo build --release --target x86_64-pc-windows-gnu   # Windows exe from Linux 
 cargo test
 ```
 
-The tests include end-to-end runs against a fake adb (Unix only) that check the same adb commands are issued in the
-same order as `install.ps1`.
+The tests include end-to-end runs against a fake adb (`examples/fake_adb.rs`) that check the same adb commands are
+issued in the same order as `install.ps1`.
+
+The window (`src/gui.rs`, egui) and the console are two front ends of the same installer: `src/installer.rs` talks to
+the user only through the `Frontend` trait in `src/ui.rs`. To try the window without a phone, build the fake adb with
+`cargo build --example fake_adb`, point `FAKE_ADB_DIR` at a folder with its state files, and run
+`raito-kernel-uploader gui --adb target/debug/examples/fake_adb`.
 
 ## Roadmap
 
@@ -123,4 +132,4 @@ same order as `install.ps1`.
 - macOS USB diagnosis (IOKit) and signed/notarised builds.
 - Linux: ship the udev rule and offer to install it.
 - Signed Windows exe and a release workflow that attaches it to GitHub Releases.
-- Translations (Turkish first) and an optional GUI on top of the same installer core.
+- Translations (Turkish first).
