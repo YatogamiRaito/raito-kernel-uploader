@@ -6,6 +6,13 @@ checks and step-by-step guidance. It never formats, wipes or erases anything.
 
 Türkçe: [README.tr.md](README.tr.md)
 
+## Download
+
+Windows: `raito-kernel-uploader.exe` from [Releases](https://github.com/YatogamiRaito/raito-kernel-uploader/releases),
+with its `.sha256`. It is a single file; nothing has to be installed. The exe is not signed yet, so Windows may say
+"Windows protected your PC": choose **More info**, then **Run anyway**. On Linux and macOS, build it with
+`cargo build --release`.
+
 ## Use
 
 Put the release zip and its `.sha256` next to each other, then either
@@ -129,5 +136,5 @@ the user only through the `Frontend` trait in `src/ui.rs`. To try the window wit
   place; a mirror or the `s20fe-updates` feed can be added behind it.
 - macOS USB diagnosis (IOKit) and signed/notarised builds.
 - Linux: ship the udev rule and offer to install it.
-- Signed Windows exe and a release workflow that attaches it to GitHub Releases.
+- Signed Windows exe, and a release workflow that builds and attaches it to GitHub Releases.
 - Translations (Turkish first).

@@ -537,7 +537,9 @@ impl App {
                         ui.ctx().copy_text(path.display().to_string());
                     }
                 });
-                ui.label("Send this file to the developer, for example in a private message on Telegram.");
+                ui.label(
+                    "Send this file to the developer in a private message, not in a public group.",
+                );
             }
             LogState::Done(Err(e)) => {
                 ui.label(RichText::new(e).color(c.error));

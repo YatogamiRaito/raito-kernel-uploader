@@ -299,7 +299,7 @@ fn run_log(
         ui.say(&format!("Bug report saved: {}", path.display()));
         ui.yellow("    The bug report still contains personal data (accounts, Wi-Fi names). Send it only privately.");
     }
-    ui.plain("    Send the file to the developer, for example in a private message on Telegram.");
+    ui.plain("    Send the file to the developer in a private message, not in a public group.");
     Ok(())
 }
 

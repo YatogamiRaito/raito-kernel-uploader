@@ -463,8 +463,8 @@ mod tests {
     fn personal_data_is_removed() {
         let mut r = Redactor::new("RF8R00TEST1", GETPROP);
         let text = "serial RF8R00TEST1 boot c0ffee12 ril R58N1TEST\n\
-                    Account {name=someone.test@gmail.com, type=com.google}\n\
-                    imei=356938035643809 iccid 8990011234567890123\n\
+                    Account {name=someone@example.com, type=com.google}\n\
+                    imei=490154203237518 iccid 8990011234567890123\n\
                     wlan0 addr 3c:5a:b4:01:02:03 SSID: \"Home Wifi 5G\", BSSID: aa:bb:cc:dd:ee:ff\n\
                     ssid=Office call from +905551234567 dns 192.168.1.1 lo 127.0.0.1\n\
                     kernel 4.19.325 at 12-19 16:58:01.120 pid 1402 uptime +12m30s bl G780GXXSHEYJ1";
@@ -473,8 +473,8 @@ mod tests {
             "RF8R00TEST1",
             "c0ffee12",
             "R58N1TEST",
-            "someone.test@gmail.com",
-            "356938035643809",
+            "someone@example.com",
+            "490154203237518",
             "8990011234567890123",
             "3c:5a:b4:01:02:03",
             "Home Wifi",

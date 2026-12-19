@@ -6,6 +6,13 @@ adım adım yönlendirme. Hiçbir şeyi formatlamaz veya silmez.
 
 English: [README.md](README.md)
 
+## İndirme
+
+Windows: [Releases](https://github.com/YatogamiRaito/raito-kernel-uploader/releases) sayfasından
+`raito-kernel-uploader.exe` ve `.sha256` dosyası. Tek dosyadır, kurulum gerekmez. Exe henüz imzalı değil; Windows
+"Windows bilgisayarınızı korudu" derse **Ek bilgi**, sonra **Yine de çalıştır**. Linux ve macOS'ta
+`cargo build --release` ile derlenir.
+
 ## Kullanım
 
 Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:

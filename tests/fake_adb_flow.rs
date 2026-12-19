@@ -608,7 +608,7 @@ fn log_is_saved_without_personal_data() {
     .unwrap();
     fs::write(
         f.dir.join("logcat"),
-        "12-19 17:00:00.000  1402  1402 I Accounts: added someone.test@gmail.com imei 356938035643809 on RF8R00TEST1\n",
+        "12-19 17:00:00.000  1402  1402 I Accounts: added someone@example.com imei 490154203237518 on RF8R00TEST1\n",
     )
     .unwrap();
     fs::write(
@@ -635,7 +635,7 @@ fn log_is_saved_without_personal_data() {
         assert!(names.contains(&expected), "{names:?}");
     }
     let all: String = entries.iter().map(|(_, t)| t.as_str()).collect();
-    for gone in ["RF8R00TEST1", "someone.test@gmail.com", "356938035643809"] {
+    for gone in ["RF8R00TEST1", "someone@example.com", "490154203237518"] {
         assert!(!all.contains(gone), "{gone} is in the zip");
     }
     let file = |n: &str| {
