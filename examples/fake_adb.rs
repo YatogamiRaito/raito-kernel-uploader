@@ -77,13 +77,14 @@ fn main() -> ExitCode {
         },
         "reboot" => set_state(arg(1)),
         "bugreport" => {
-            println!("[ 50%] generating bugreport-r8q-CP2A-2026-12-19-18-00-00.zip");
-            fs::write(
-                PathBuf::from(arg(1)).join("bugreport-r8q-CP2A-2026-12-19-18-00-00.zip"),
-                "PK",
-            )
-            .unwrap();
-            println!("[100%] generating bugreport-r8q-CP2A-2026-12-19-18-00-00.zip");
+            // Samsung telefonlar raporu dumpstate-<tarih>.zip adıyla verir; AOSP adı bugreport_name ile seçilir.
+            let name = match read("bugreport_name").trim() {
+                "" => "dumpstate-2026-12-20-01-34-19.zip".to_string(),
+                name => name.to_string(),
+            };
+            println!("[ 50%] generating {name}");
+            fs::write(PathBuf::from(arg(1)).join(&name), "PK").unwrap();
+            println!("[100%] generating {name}");
         }
         "sideload" => {
             if !PathBuf::from(std::env::args_os().nth(2).unwrap_or_default()).is_file() {

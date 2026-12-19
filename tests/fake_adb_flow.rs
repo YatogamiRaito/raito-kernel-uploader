@@ -711,18 +711,29 @@ fn full_bug_report_is_saved_next_to_the_log() {
         "[ro.boot.bootloader]: [G780GXXSHEYJ1]\n",
     )
     .unwrap();
-    let (out, path) = save_log(&f, &["--full"]);
-    let text = stdout(&out);
-    assert!(out.status.success(), "{text}");
-    let _ = fs::remove_file(path.unwrap());
-    let report = text
-        .lines()
-        .find_map(|l| l.split("Bug report saved: ").nth(1))
-        .map(|p| PathBuf::from(p.trim()))
-        .expect("no bug report");
-    assert!(report.is_file(), "{report:?}");
-    let _ = fs::remove_file(&report);
-    assert!(text.contains("still contains personal data"), "{text}");
+    // Samsung adı (dumpstate-...) ve AOSP adı (bugreport-...): ikisi de bulunmalı.
+    for (name, given) in [
+        ("dumpstate-2026-12-20-01-34-19.zip", ""),
+        (
+            "bugreport-r8q-CP2A-2026-12-19-18-00-00.zip",
+            "bugreport-r8q-CP2A-2026-12-19-18-00-00.zip",
+        ),
+    ] {
+        fs::write(f.dir.join("bugreport_name"), given).unwrap();
+        let (out, path) = save_log(&f, &["--full"]);
+        let text = stdout(&out);
+        assert!(out.status.success(), "{text}");
+        let _ = fs::remove_file(path.unwrap());
+        let report = text
+            .lines()
+            .find_map(|l| l.split("Bug report saved: ").nth(1))
+            .map(|p| PathBuf::from(p.trim()))
+            .expect("no bug report");
+        assert!(report.is_file(), "{report:?}");
+        assert_eq!(report.file_name().unwrap(), name, "{text}");
+        let _ = fs::remove_file(&report);
+        assert!(text.contains("still contains personal data"), "{text}");
+    }
 }
 
 #[test]

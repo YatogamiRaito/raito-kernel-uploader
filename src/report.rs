@@ -429,14 +429,20 @@ pub fn bugreport(adb: &Adb, dir: &Path, mut on_text: impl FnMut(&str)) -> Result
         .map_err(|e| format!("adb could not be started: {e}"))?;
     let made = bugreports(dir).into_iter().find(|p| !before.contains(p));
     match (rc, made) {
-        (0, Some(path)) => Ok(path),
         (_, Some(path)) => Ok(path),
+        (0, None) => Err(format!(
+            "adb bugreport finished, but no report file appeared in {}.",
+            dir.display()
+        )),
         (rc, None) => Err(format!(
             "adb bugreport failed (exit code {rc}). Unlock the phone and try again."
         )),
     }
 }
 
+/// adb'nin indirdiği rapor zip'leri. Adı telefona göre değişir: AOSP `bugreport-<cihaz>-<sürüm>-<tarih>.zip`,
+/// Samsung `dumpstate-<tarih>.zip` yazar. Bu yüzden klasördeki her zip sayılır; kendi `raito-log-*.zip`
+/// dosyalarımız hariç.
 fn bugreports(dir: &Path) -> Vec<PathBuf> {
     fs::read_dir(dir)
         .into_iter()
@@ -446,7 +452,7 @@ fn bugreports(dir: &Path) -> Vec<PathBuf> {
         .filter(|p| {
             p.file_name()
                 .and_then(OsStr::to_str)
-                .is_some_and(|n| n.starts_with("bugreport") && n.ends_with(".zip"))
+                .is_some_and(|n| n.ends_with(".zip") && !n.starts_with("raito-log"))
         })
         .collect()
 }
