@@ -62,6 +62,7 @@ fn main() -> ExitCode {
             c if c.starts_with("if") => show("recovery_kind"),
             c if c.starts_with("for p in ") => show("android_probe"),
             c if c.starts_with("b=/dev/block/") => show("recovery_probe"),
+            c if c.starts_with("echo ==props") => show("status_probe"),
             _ => {}
         },
         "reboot" => set_state(arg(1)),

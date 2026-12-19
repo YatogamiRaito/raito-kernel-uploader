@@ -3,6 +3,7 @@
 
 mod adb;
 mod checksum;
+mod device;
 mod error;
 mod gui;
 mod installer;
@@ -12,6 +13,7 @@ mod rom;
 mod tools;
 mod ui;
 mod usb;
+mod watch;
 
 use clap::{Args, Parser, Subcommand};
 use error::AppError;
@@ -46,6 +48,8 @@ enum Command {
     Install(InstallArgs),
     /// Open the window (the default when the app is double-clicked on Windows)
     Gui(InstallArgs),
+    /// Show what is on the connected phone and check its health (reads only)
+    Status(InstallArgs),
     /// Download the latest ROM release (not available yet; see the roadmap)
     DownloadRom,
 }
@@ -175,6 +179,48 @@ fn run_install(ui: &Ui, args: &InstallArgs, here: PathBuf) -> Result<(), AppErro
     installer::Installer::new(ui, platform::current(), here, opts).run()
 }
 
+/// `status`: bağlı telefonu okur ve sağlık kontrolünü yazar. Telefonda hiçbir şeyi değiştirmez.
+fn run_status(
+    ui: &Ui,
+    platform: &dyn Platform,
+    args: &InstallArgs,
+    here: &Path,
+) -> Result<(), AppError> {
+    let adb = adb::Adb::new(tools::locate_or_install_adb(
+        ui,
+        platform,
+        here,
+        args.adb.as_deref(),
+    )?);
+    let devices = adb.devices();
+    let state = match devices.as_slice() {
+        [] => {
+            return Err(AppError::Fail(
+                "No phone found. Turn on USB debugging and connect the cable.".into(),
+            ));
+        }
+        [one] => one.state.clone(),
+        _ => {
+            return Err(AppError::Fail(
+                "More than one Android device is connected. Unplug the others.".into(),
+            ));
+        }
+    };
+    if state != "device" {
+        return Err(AppError::Fail(format!(
+            "The phone is in '{state}' mode. The health check needs the phone started in Android with USB debugging on."
+        )));
+    }
+    let snapshot = device::parse_snapshot(&adb.lines(&["shell", device::STATUS_PROBE]));
+    if snapshot.props.is_empty() {
+        return Err(AppError::Fail(
+            "The phone did not answer. Unlock it and try again.".into(),
+        ));
+    }
+    device::print(ui, &snapshot, &device::diagnose(&snapshot));
+    Ok(())
+}
+
 fn log_file_name() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -229,9 +275,14 @@ fn main() -> ExitCode {
     let platform = platform::current();
     let here = app_dir();
 
+    let mut status = false;
     let (args, download_rom, window) = match cli.command {
         Some(Command::Install(a)) => (a, false, false),
         Some(Command::Gui(a)) => (a, false, true),
+        Some(Command::Status(a)) => {
+            status = true;
+            (a, false, false)
+        }
         Some(Command::DownloadRom) => (InstallArgs::default(), true, false),
         None => {
             let a = cli.install;
@@ -268,6 +319,8 @@ fn main() -> ExitCode {
                 source.releases_page()
             ))),
         }
+    } else if status {
+        run_status(&ui, platform, &args, &here)
     } else {
         run_install(&ui, &args, here)
     };

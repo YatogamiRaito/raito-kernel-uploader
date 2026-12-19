@@ -511,3 +511,55 @@ fn zip_without_boot_image_is_not_compared() {
         "{text}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// status: telefonu okuma ve sağlık kontrolü
+// ---------------------------------------------------------------------------------------------
+
+fn status(f: &Fixture) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
+        .args(["status", "--no-color", "--adb"])
+        .arg(&f.adb)
+        .env("FAKE_ADB_DIR", &f.dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn status_finds_a_dirty_install_and_changes_nothing() {
+    let f = Fixture::new("status", "device", "G781BXXU9HXA1", "skyward");
+    fs::write(
+        f.dir.join("status_probe"),
+        "==props\n[ro.boot.bootloader]: [G781BXXU9HXA1]\n[gsm.version.baseband]: [G781BXXU9HXA1]\n\
+         [ro.unica.version]: [3.2.1-2026.12.18]\n[ro.unica.device]: [r8q]\n[ro.raito.thermal_profiles]: [1]\n\
+         [ro.build.version.release]: [17]\n[sys.boot_completed]: [1]\n==kernel\n4.19.325-g9ec7ac88ce7a\n==setup\n0\n\
+         ==users\n    Created: +10m ago\n==upgrade\nI PackageManager: Upgrading from a (samsung/r8qxx/r8q:16/x:user/release-keys) to b (c)\n\
+         ==crash\nE AndroidRuntime: Process: com.samsung.android.dialer, PID: 1\n==now\n1797700000\n",
+    )
+    .unwrap();
+    let out = status(&f);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("SM-G781B (5G)"), "{text}");
+    assert!(text.contains("Health check: 2 problem(s) found"), "{text}");
+    assert!(
+        text.contains("[PROBLEM] Installed over another system without Format Data"),
+        "{text}"
+    );
+    let log = f.log();
+    assert!(
+        log.iter()
+            .all(|l| ["devices", "version"].contains(&l.as_str())
+                || l.starts_with("shell echo ==props")),
+        "{log:?}"
+    );
+}
+
+#[test]
+fn status_needs_android() {
+    let f = Fixture::new("status-rec", "recovery", "G780GXXSHEYJ1", "skyward");
+    let out = status(&f);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("needs the phone started in Android"));
+}

@@ -29,6 +29,7 @@ raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip
 | `--no-pause` | Do not wait for Enter before the window closes (double-click start on Windows). |
 | `--no-color` | Plain output. `NO_COLOR` is also honoured. |
 | `gui` | Opens the window from a terminal, on Windows, Linux and macOS. Takes the same options; `--yes` has no effect there, because the window always asks. |
+| `status` | Reads the phone started in Android and prints what it is, what is installed and a health check: old firmware, a modem that does not run or does not fit, data left from another system (installed without Format Data), a kernel that is not Raito ROM's, crashes since the start, storage and battery. It only reads; the window shows the same on its first page while it waits for the phone. |
 | `download-rom` | Reserved for downloading releases (not available yet, see the roadmap). |
 
 Every run writes a log to `logs/` next to the app (or to the user data folder when that is not writable). Attach it

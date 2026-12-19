@@ -56,7 +56,7 @@ pub enum RecoveryKind {
 
 impl RecoveryKind {
     /// install.ps1: `$recName = switch ($recKind) {...}`
-    fn display_name(self) -> &'static str {
+    pub fn display_name(self) -> &'static str {
         match self {
             RecoveryKind::Skyward => "Skyward",
             RecoveryKind::OrangeFox => "OrangeFox/TWRP",

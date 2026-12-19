@@ -17,6 +17,11 @@ Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:
 
 Pencereyi terminalden açmak için: `raito-kernel-uploader gui` (Windows, Linux ve macOS).
 
+Telefonun durumu ve sağlık kontrolü için: `raito-kernel-uploader status`. Android'de açık telefonu okur, hiçbir şeyi
+değiştirmez: eski firmware, çalışmayan ya da uymayan modem, başka bir sistemden kalan veri (Format Data yapılmadan
+kurulum), Raito ROM'un olmayan kernel, açılıştan beri çökmeler, depolama ve pil. Pencere aynı bilgiyi ilk sayfasında,
+telefonu beklerken gösterir.
+
 `-Zip <dosya>` da çalışır. Seçenekler ve ayrıntılar için [README.md](README.md).
 
 ## install.ps1 eşleşmesi

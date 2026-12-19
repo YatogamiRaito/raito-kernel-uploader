@@ -5,10 +5,12 @@
 //! Pencere telefona giden hiçbir komutu kendisi vermez.
 
 use crate::checksum;
+use crate::device::{self, Level};
 use crate::installer::{self, Installer, STEP_TITLES};
 use crate::platform::Platform;
 use crate::requirements::{Firmware, FormatData, Plan};
 use crate::ui::{Color, Fact, Frontend, Ui as Output, human_bytes};
+use crate::watch::{PhoneView, Watcher};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -55,7 +57,7 @@ pub fn run(platform: &'static dyn Platform, opts: Options) -> Result<(), GuiErro
             platform.detach_console();
             install_fonts(&cc.egui_ctx);
             install_style(&cc.egui_ctx);
-            Ok(Box::new(App::new(platform, opts)))
+            Ok(Box::new(App::new(platform, opts, &cc.egui_ctx)))
         }),
     )
     .map_err(|e| GuiError {
@@ -330,11 +332,21 @@ struct App {
     run: Option<Run>,
     /// Kurulum sürerken kapatma istendi; kullanıcıya soruluyor.
     closing: bool,
+    /// Açılış ekranındaki telefon kartı.
+    watcher: Watcher,
 }
 
 impl App {
-    fn new(platform: &'static dyn Platform, opts: Options) -> Self {
+    fn new(platform: &'static dyn Platform, opts: Options, ctx: &egui::Context) -> Self {
+        let wake = ctx.clone();
+        let watcher = Watcher::start(
+            platform,
+            opts.here.clone(),
+            opts.adb.clone(),
+            std::sync::Arc::new(move || wake.request_repaint()),
+        );
         App {
+            watcher,
             platform,
             zip: opts.zip.clone().map(Zip::new),
             opts,
@@ -405,7 +417,15 @@ impl App {
 
     fn start_screen(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let c = Palette::of(ui);
-        ui.label(RichText::new("Install a Raito ROM release").size(24.0));
+        ui.label(RichText::new("Your phone").size(24.0));
+        ui.add_space(8.0);
+        let view = self.watcher.view();
+        if phone_card(ui, &view) {
+            self.watcher.refresh();
+        }
+
+        ui.add_space(24.0);
+        ui.label(RichText::new("Install a Raito ROM release").size(20.0));
         ui.add_space(2.0);
         ui.label(
             RichText::new(
@@ -413,7 +433,7 @@ impl App {
             )
             .color(c.muted),
         );
-        ui.add_space(16.0);
+        ui.add_space(10.0);
 
         let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
         let stroke = if hovering { c.accent } else { c.border };
@@ -473,10 +493,6 @@ impl App {
                 "Updating Raito ROM keeps your apps and files. This app never formats or wipes anything.",
             ),
             (
-                c.text,
-                "Turn on USB debugging on the phone (or start its recovery) and connect the cable.",
-            ),
-            (
                 c.warn,
                 "Coming from UN1CA, stock or another ROM, back up first: that install needs Format Data.",
             ),
@@ -493,6 +509,7 @@ impl App {
             if primary_button(ui, "Check the zip and the phone").clicked()
                 && let Some(zip) = &self.zip
             {
+                self.watcher.pause(true);
                 self.run = Some(Run::start(
                     self.platform,
                     &self.opts,
@@ -608,6 +625,7 @@ impl App {
             });
             if again {
                 self.run = None;
+                self.watcher.pause(false);
                 // .sha256 bu arada eklenmiş olabilir.
                 self.zip = self.zip.take().map(|z| Zip::new(z.path));
             }
@@ -802,6 +820,138 @@ fn zip_for_dropped(path: PathBuf) -> PathBuf {
         }
     }
     path
+}
+
+/// Açılış ekranının telefon kartı. "Yeniden oku"ya basıldıysa true döner.
+fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
+    let c = Palette::of(ui);
+    let mut refresh = false;
+    let (border, problems) = match view {
+        PhoneView::Android { findings, .. } => {
+            let worst = findings.iter().map(|f| f.level).min();
+            let color = match worst {
+                Some(Level::Error) => c.error,
+                Some(Level::Warning) => c.warn,
+                _ => c.ok,
+            };
+            (color, device::problems(findings))
+        }
+        PhoneView::AdbProblem(_) => (c.error, 0),
+        _ => (c.border, 0),
+    };
+    egui::Frame::new()
+        .fill(c.card)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(18))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let waiting = |ui: &mut egui::Ui, text: &str| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(16.0).color(c.accent));
+                    ui.label(RichText::new(text).size(16.0));
+                });
+            };
+            match view {
+                PhoneView::Preparing(text) => waiting(ui, text),
+                PhoneView::Reading => waiting(ui, "Reading the phone..."),
+                PhoneView::AdbProblem(e) => {
+                    ui.label(RichText::new("adb is not available").size(16.0).color(c.error));
+                    ui.label(e);
+                }
+                PhoneView::Waiting(usb) => {
+                    waiting(ui, "Waiting for the phone");
+                    ui.add_space(6.0);
+                    for step in [
+                        "1. On the phone: Settings > About phone > Software information, tap Build number 7 times.",
+                        "2. Settings > Developer options: turn on USB debugging.",
+                        "3. Connect the cable and tap Allow on the phone. A phone in its recovery is found too.",
+                    ] {
+                        ui.label(RichText::new(step).color(c.muted));
+                    }
+                    if let Some(usb) = usb {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(usb).color(c.warn));
+                    }
+                }
+                PhoneView::Unauthorized => {
+                    waiting(ui, "Allow this computer on the phone");
+                    ui.label("Unlock the phone and tap Allow on 'Allow USB debugging?'. Tick 'Always allow from this computer'.");
+                }
+                PhoneView::Offline => {
+                    waiting(ui, "The phone does not answer");
+                    ui.label(RichText::new("Unlock it. If this stays, unplug the cable and plug it in again.").color(c.muted));
+                }
+                PhoneView::NoPermission => {
+                    ui.label(RichText::new("This user may not open the phone").size(16.0).color(c.warn));
+                    ui.label("Install the udev rule for Android phones (see the README), then reconnect.");
+                }
+                PhoneView::Several(n) => {
+                    ui.label(RichText::new(format!("{n} Android devices are connected")).size(16.0).color(c.warn));
+                    ui.label("Unplug the others and close emulators, so only the S20 FE is connected.");
+                }
+                PhoneView::Sideload => {
+                    ui.label(RichText::new("The phone is on the sideload screen").size(16.0));
+                    ui.label(RichText::new("It waits for a zip. Choose the release below and install it; nothing else can be read in this mode.").color(c.muted));
+                }
+                PhoneView::Recovery { model, bootloader, firmware, recovery } => {
+                    ui.label(RichText::new(format!("The phone is in {}", recovery.display_name())).size(16.0));
+                    egui::Grid::new("recovery").num_columns(2).show(ui, |ui| {
+                        ui.label(RichText::new("Phone").color(c.muted));
+                        ui.label(model.unwrap_or("not supported"));
+                        ui.end_row();
+                        ui.label(RichText::new("Firmware").color(c.muted));
+                        let (color, text) = match firmware {
+                            Firmware::Ok { .. } => (c.ok, format!("{bootloader}, new enough")),
+                            Firmware::TooOld { min, .. } => (c.error, format!("{bootloader}, older than {min}")),
+                            Firmware::NotChecked { .. } => (c.muted, bootloader.clone()),
+                        };
+                        ui.label(RichText::new(text).color(color));
+                        ui.end_row();
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Start the phone in Android to see what is installed and its health check.").color(c.muted));
+                }
+                PhoneView::Android { snapshot, findings } => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Galaxy S20 FE").size(18.0));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            refresh = ui.button("Read again").clicked();
+                        });
+                    });
+                    ui.add_space(6.0);
+                    egui::Grid::new("phone").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
+                        for (k, v) in device::summary(snapshot) {
+                            ui.label(RichText::new(k).color(c.muted));
+                            ui.label(v);
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(10.0);
+                    let (color, text) = match problems {
+                        0 => (c.ok, "Health check: looks healthy".to_string()),
+                        n => (border, format!("Health check: {n} problem(s) found")),
+                    };
+                    ui.label(RichText::new(text).size(16.0).color(color));
+                    for f in findings {
+                        let color = match f.level {
+                            Level::Error => c.error,
+                            Level::Warning => c.warn,
+                            Level::Info => c.muted,
+                        };
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            dot(ui, color);
+                            ui.label(RichText::new(&f.title).strong().color(color));
+                        });
+                        ui.indent(f.title.as_str(), |ui| {
+                            ui.label(RichText::new(&f.detail).color(if f.level == Level::Info { c.muted } else { c.text }));
+                        });
+                    }
+                }
+            }
+        });
+    refresh
 }
 
 /// "Ne gerekiyor?" kartı: stok firmware ve Format Data, her biri kendi satırında.
