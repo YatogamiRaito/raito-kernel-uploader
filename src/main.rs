@@ -8,6 +8,7 @@ mod error;
 mod gui;
 mod installer;
 mod platform;
+mod report;
 mod requirements;
 mod rom;
 mod tools;
@@ -50,6 +51,8 @@ enum Command {
     Gui(InstallArgs),
     /// Show what is on the connected phone and check its health (reads only)
     Status(InstallArgs),
+    /// Save a log of the connected phone for the developer, with personal data removed (reads only)
+    Log(LogArgs),
     /// Download the latest ROM release (not available yet; see the roadmap)
     DownloadRom,
 }
@@ -79,6 +82,23 @@ struct InstallArgs {
     /// Plain output without colors
     #[arg(long)]
     no_color: bool,
+}
+
+#[derive(Args, Clone, Default)]
+struct LogArgs {
+    #[command(flatten)]
+    common: InstallArgs,
+    /// Also save Android's full bug report (2-3 minutes; personal data is NOT removed from it)
+    #[arg(long)]
+    full: bool,
+}
+
+/// Konsolda ne yapılacak.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Install,
+    Status,
+    Log { full: bool },
 }
 
 /// install.ps1 kullanıcılarının alışkanlığı: `-Zip x.zip` / `-zip x.zip` -> `--zip x.zip`.
@@ -186,26 +206,7 @@ fn run_status(
     args: &InstallArgs,
     here: &Path,
 ) -> Result<(), AppError> {
-    let adb = adb::Adb::new(tools::locate_or_install_adb(
-        ui,
-        platform,
-        here,
-        args.adb.as_deref(),
-    )?);
-    let devices = adb.devices();
-    let state = match devices.as_slice() {
-        [] => {
-            return Err(AppError::Fail(
-                "No phone found. Turn on USB debugging and connect the cable.".into(),
-            ));
-        }
-        [one] => one.state.clone(),
-        _ => {
-            return Err(AppError::Fail(
-                "More than one Android device is connected. Unplug the others.".into(),
-            ));
-        }
-    };
+    let (adb, _, state) = one_phone(ui, platform, args, here)?;
     if state != "device" {
         return Err(AppError::Fail(format!(
             "The phone is in '{state}' mode. The health check needs the phone started in Android with USB debugging on."
@@ -221,6 +222,79 @@ fn run_status(
     Ok(())
 }
 
+/// adb'yi bulur; tek bir telefon bağlı olmalı. (adb, seri, durum)
+fn one_phone(
+    ui: &Ui,
+    platform: &dyn Platform,
+    args: &InstallArgs,
+    here: &Path,
+) -> Result<(adb::Adb, String, String), AppError> {
+    let adb = adb::Adb::new(tools::locate_or_install_adb(
+        ui,
+        platform,
+        here,
+        args.adb.as_deref(),
+    )?);
+    let devices = adb.devices();
+    match devices.as_slice() {
+        [] => Err(AppError::Fail(
+            "No phone found. Turn on USB debugging and connect the cable.".into(),
+        )),
+        [one] => {
+            let (serial, state) = (one.serial.clone(), one.state.clone());
+            Ok((adb, serial, state))
+        }
+        _ => Err(AppError::Fail(
+            "More than one Android device is connected. Unplug the others.".into(),
+        )),
+    }
+}
+
+/// `log`: telefonun günlüğünü kişisel bilgiler silinmiş bir zip'e yazar.
+fn run_log(
+    ui: &Ui,
+    platform: &dyn Platform,
+    args: &InstallArgs,
+    here: &Path,
+    full: bool,
+) -> Result<(), AppError> {
+    let (adb, serial, state) = one_phone(ui, platform, args, here)?;
+    let dir = log_dir(platform, here);
+    let saved = report::save(&adb, &serial, &state, &dir, &dir, |text, f| {
+        ui.progress_at(text, (f * 100.0) as u64, 100)
+    })
+    .map_err(AppError::Fail)?;
+    ui.progress("");
+    ui.say(&format!(
+        "Log saved ({} files): {}",
+        saved.files,
+        saved.path.display()
+    ));
+    let removed: Vec<String> = saved
+        .removed
+        .iter()
+        .map(|(k, n)| format!("{k} ({n})"))
+        .collect();
+    if !removed.is_empty() {
+        ui.plain(&format!("    Removed: {}", removed.join(", ")));
+    }
+    if full {
+        if state != "device" {
+            return Err(AppError::Fail(
+                "The full bug report needs the phone started in Android.".into(),
+            ));
+        }
+        ui.plain("    Making Android's full bug report, this takes 2-3 minutes...");
+        let path =
+            report::bugreport(&adb, &dir, |t| ui.progress(t.trim())).map_err(AppError::Fail)?;
+        ui.progress("");
+        ui.say(&format!("Bug report saved: {}", path.display()));
+        ui.yellow("    The bug report still contains personal data (accounts, Wi-Fi names). Send it only privately.");
+    }
+    ui.plain("    Send the file to the developer, for example in a private message on Telegram.");
+    Ok(())
+}
+
 fn log_file_name() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -231,15 +305,19 @@ fn log_file_name() -> String {
 
 /// Log klasörü: uygulama klasörü yazılabiliyorsa orası, değilse kullanıcı veri klasörü, o da yoksa geçici klasör.
 pub(crate) fn open_log(ui: &mut Ui, platform: &dyn Platform, here: &Path) {
-    let dir = [
+    ui.open_log(&log_dir(platform, here), &log_file_name());
+}
+
+/// Günlüklerin klasörü (bkz. `open_log`).
+pub(crate) fn log_dir(platform: &dyn Platform, here: &Path) -> PathBuf {
+    [
         Some(here.join("logs")),
         platform.user_data_dir().map(|d| d.join("logs")),
     ]
     .into_iter()
     .flatten()
     .find(|d| tools::is_writable_dir(d))
-    .unwrap_or_else(std::env::temp_dir);
-    ui.open_log(&dir, &log_file_name());
+    .unwrap_or_else(std::env::temp_dir)
 }
 
 /// Pencereyi açar. Açılamazsa (ör. OpenGL sürücüsü yok) None döner ve kurulum konsolda sürer.
@@ -275,13 +353,17 @@ fn main() -> ExitCode {
     let platform = platform::current();
     let here = app_dir();
 
-    let mut status = false;
+    let mut mode = Mode::Install;
     let (args, download_rom, window) = match cli.command {
         Some(Command::Install(a)) => (a, false, false),
         Some(Command::Gui(a)) => (a, false, true),
         Some(Command::Status(a)) => {
-            status = true;
+            mode = Mode::Status;
             (a, false, false)
+        }
+        Some(Command::Log(a)) => {
+            mode = Mode::Log { full: a.full };
+            (a.common, false, false)
         }
         Some(Command::DownloadRom) => (InstallArgs::default(), true, false),
         None => {
@@ -319,8 +401,10 @@ fn main() -> ExitCode {
                 source.releases_page()
             ))),
         }
-    } else if status {
+    } else if mode == Mode::Status {
         run_status(&ui, platform, &args, &here)
+    } else if let Mode::Log { full } = mode {
+        run_log(&ui, platform, &args, &here, full)
     } else {
         run_install(&ui, &args, here)
     };

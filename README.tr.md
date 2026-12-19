@@ -22,6 +22,14 @@ değiştirmez: eski firmware, çalışmayan ya da uymayan modem, başka bir sist
 kurulum), Raito ROM'un olmayan kernel, açılıştan beri çökmeler, depolama ve pil. Pencere aynı bilgiyi ilk sayfasında,
 telefonu beklerken gösterir.
 
+Bir sorun olduğunda geliştiriciye gönderilecek günlük için: `raito-kernel-uploader log` ya da pencerede telefonun
+altındaki **Save a log**. `logs/` klasörüne `raito-log-<tarih>.zip` yazar: sağlık kontrolü, logcat (çökmeler ve ANR'ler
+dahil), bellek, işlemci, sıcaklık, grafik ve depolama durumu, uygulama listesi ve bu uygulamanın son kurulum günlükleri;
+recovery'de onun günlüğü, son kurulum günlüğü ve kernel günlüğü. Seri numarası, IMEI, SIM numarası, e-posta, telefon
+numarası, MAC ve IP adresleri ve Wi-Fi adları önce silinir; neyin silindiği zip'teki `README.txt`'de yazar. Hiçbir yere
+bir şey gönderilmez, telefonda hiçbir şey değişmez. `--full` (pencerede **Full bug report**) Android'in tam
+`adb bugreport`'unu da kaydeder: 2-3 dakika sürer ve içindeki kişisel bilgiler silinmez.
+
 `-Zip <dosya>` da çalışır. Seçenekler ve ayrıntılar için [README.md](README.md).
 
 ## install.ps1 eşleşmesi

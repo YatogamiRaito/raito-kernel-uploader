@@ -4,6 +4,7 @@
 //! satırları ayırıcısız birleştirilir (`-join ''`) ve baştaki/sondaki boşluk kırpılır. Hata (adb
 //! başlatılamadı, telefon yeniden başlıyor) betiği durdurmaz; boş metin döner.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -114,15 +115,15 @@ impl Adb {
 
     /// `sideload` gibi, ama çıktısı konsola değil `on_text`'e gider. adb ilerlemeyi `\r` ile aynı satıra
     /// yazdığı için her `\r` ya da `\n` bir metin parçasını bitirir. stdout ve stderr birlikte okunur.
-    pub fn sideload_captured(
-        &self,
-        zip: &Path,
-        mut on_text: impl FnMut(&str),
-    ) -> std::io::Result<i32> {
+    pub fn sideload_captured(&self, zip: &Path, on_text: impl FnMut(&str)) -> std::io::Result<i32> {
+        self.captured(&[OsStr::new("sideload"), zip.as_os_str()], on_text)
+    }
+
+    /// Her komut için `sideload_captured` gibi: stdout ve stderr `\r`/`\n` parçaları hâlinde `on_text`'e gider.
+    pub fn captured(&self, args: &[&OsStr], mut on_text: impl FnMut(&str)) -> std::io::Result<i32> {
         let mut child = self
             .base_command()
-            .arg("sideload")
-            .arg(zip)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -139,6 +140,20 @@ impl Adb {
             on_text(&text);
         }
         Ok(child.wait()?.code().unwrap_or(-1))
+    }
+
+    /// stdout ve stderr birlikte (önce stdout); çıkış kodu. adb başlatılamazsa Err.
+    pub fn output(&self, args: &[&str]) -> std::io::Result<(i32, String)> {
+        let out = self.command(args).output()?;
+        let mut text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+        let err = String::from_utf8_lossy(&out.stderr);
+        if !err.trim().is_empty() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&err.replace("\r\n", "\n"));
+        }
+        Ok((out.status.code().unwrap_or(-1), text))
     }
 
     /// `adb version` ilk satırı. adb hiç çalışmıyorsa None (ek kontrol).

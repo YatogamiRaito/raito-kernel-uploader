@@ -563,3 +563,160 @@ fn status_needs_android() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stdout(&out).contains("needs the phone started in Android"));
 }
+
+// ---------------------------------------------------------------------------------------------
+// log: günlüğü kişisel bilgiler silinmiş bir zip'e kaydetme
+// ---------------------------------------------------------------------------------------------
+
+fn save_log(f: &Fixture, extra: &[&str]) -> (Output, Option<PathBuf>) {
+    let out = Command::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
+        .args(["log", "--no-color", "--adb"])
+        .arg(&f.adb)
+        .args(extra)
+        .env("FAKE_ADB_DIR", &f.dir)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let path = stdout(&out).lines().find_map(|l| {
+        l.split_once("): ")
+            .filter(|_| l.contains("Log saved"))
+            .map(|(_, p)| PathBuf::from(p.trim()))
+    });
+    (out, path)
+}
+
+fn zip_entries(path: &Path) -> Vec<(String, String)> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    (0..archive.len())
+        .map(|i| {
+            let mut e = archive.by_index(i).unwrap();
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut e, &mut text).unwrap();
+            (e.name().unwrap().to_string(), text)
+        })
+        .collect()
+}
+
+#[test]
+fn log_is_saved_without_personal_data() {
+    let f = Fixture::new("log", "device", "G780GXXSHEYJ1", "skyward");
+    fs::write(f.dir.join("date"), "20261219-170001").unwrap();
+    fs::write(
+        f.dir.join("getprop"),
+        "[ro.boot.bootloader]: [G780GXXSHEYJ1]\n[ro.serialno]: [RF8R00TEST1]\n[ro.unica.version]: [3.2.1-2026.12.18]\n",
+    )
+    .unwrap();
+    fs::write(
+        f.dir.join("logcat"),
+        "12-19 17:00:00.000  1402  1402 I Accounts: added someone.test@gmail.com imei 356938035643809 on RF8R00TEST1\n",
+    )
+    .unwrap();
+    fs::write(
+        f.dir.join("status_probe"),
+        "==props\n[ro.boot.bootloader]: [G780GXXSHEYJ1]\n[gsm.version.baseband]: [G780GXXSHEYJ1]\n[ro.unica.version]: [3.2.1-2026.12.18]\n[ro.unica.device]: [r8q]\n[ro.raito.thermal_profiles]: [1]\n[ro.build.version.release]: [17]\n[sys.boot_completed]: [1]\n==setup\n1\n",
+    )
+    .unwrap();
+    let (out, path) = save_log(&f, &[]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let path = path.expect("no path printed");
+    assert!(path.ends_with("raito-log-20261219-170001.zip"), "{path:?}");
+    let entries = zip_entries(&path);
+    let _ = fs::remove_file(&path);
+    let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+    for expected in [
+        "README.txt",
+        "phone.txt",
+        "getprop.txt",
+        "logcat.txt",
+        "events.txt",
+        "memory.txt",
+        "thermal.txt",
+    ] {
+        assert!(names.contains(&expected), "{names:?}");
+    }
+    let all: String = entries.iter().map(|(_, t)| t.as_str()).collect();
+    for gone in ["RF8R00TEST1", "someone.test@gmail.com", "356938035643809"] {
+        assert!(!all.contains(gone), "{gone} is in the zip");
+    }
+    let file = |n: &str| {
+        entries
+            .iter()
+            .find(|(name, _)| name == n)
+            .unwrap()
+            .1
+            .clone()
+    };
+    assert!(file("logcat.txt").contains("added <email> imei <imei> on <serial>"));
+    assert!(
+        file("phone.txt").contains("Health check: looks healthy"),
+        "{}",
+        file("phone.txt")
+    );
+    assert!(
+        file("README.txt").contains("e-mail addresses: 2"),
+        "{}",
+        file("README.txt")
+    );
+    // Yalnızca okuyan komutlar: reboot, sideload, push, rm yok.
+    let log = f.log();
+    assert!(
+        log.iter()
+            .all(|l| l == "version" || l == "devices" || l.starts_with("shell ")),
+        "{log:?}"
+    );
+    assert!(
+        !log.iter()
+            .any(|l| l.contains(" rm ") || l.contains("reboot") || l.contains("settings put"))
+    );
+}
+
+#[test]
+fn full_bug_report_is_saved_next_to_the_log() {
+    let f = Fixture::new("log-full", "device", "G780GXXSHEYJ1", "skyward");
+    fs::write(f.dir.join("date"), "20261219-170002").unwrap();
+    fs::write(
+        f.dir.join("getprop"),
+        "[ro.boot.bootloader]: [G780GXXSHEYJ1]\n",
+    )
+    .unwrap();
+    let (out, path) = save_log(&f, &["--full"]);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    let _ = fs::remove_file(path.unwrap());
+    let report = text
+        .lines()
+        .find_map(|l| l.split("Bug report saved: ").nth(1))
+        .map(|p| PathBuf::from(p.trim()))
+        .expect("no bug report");
+    assert!(report.is_file(), "{report:?}");
+    let _ = fs::remove_file(&report);
+    assert!(text.contains("still contains personal data"), "{text}");
+}
+
+#[test]
+fn log_in_recovery_and_not_in_sideload() {
+    let f = Fixture::new("log-rec", "recovery", "G781BXXU4FVC2", "skyward");
+    fs::write(f.dir.join("date"), "20261219-170003").unwrap();
+    fs::write(
+        f.dir.join("getprop"),
+        "[ro.boot.bootloader]: [G781BXXU4FVC2]\n",
+    )
+    .unwrap();
+    let (out, path) = save_log(&f, &[]);
+    assert!(out.status.success(), "{}", stdout(&out));
+    let path = path.unwrap();
+    let entries = zip_entries(&path);
+    let _ = fs::remove_file(&path);
+    let phone = &entries.iter().find(|(n, _)| n == "phone.txt").unwrap().1;
+    assert!(phone.contains("TOO OLD, needs G781BXXU4GVK6"), "{phone}");
+    assert!(entries.iter().any(|(n, _)| n == "last-install.txt"));
+
+    fs::write(f.dir.join("state"), "sideload").unwrap();
+    let (out, _) = save_log(&f, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stdout(&out).contains("only accepts a zip"),
+        "{}",
+        stdout(&out)
+    );
+}

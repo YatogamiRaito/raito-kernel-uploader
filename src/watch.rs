@@ -41,10 +41,15 @@ pub enum PhoneView {
     Sideload,
 }
 
+/// (adb, bağlı tek telefonun seri numarası ve durumu)
+type Found = (Option<PathBuf>, Option<(String, String)>);
+
 pub struct Watcher {
     view: Arc<Mutex<PhoneView>>,
     refresh: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    /// Bulunan adb ve bağlı tek telefon (seri, durum); günlük kaydetmek için.
+    found: Arc<Mutex<Found>>,
 }
 
 /// adb'yi bulurken gelen mesajları durum satırına çevirir; soru sormaz.
@@ -99,10 +104,12 @@ impl Watcher {
         let view = Arc::new(Mutex::new(PhoneView::Preparing("Looking for adb".into())));
         let refresh = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
+        let found = Arc::new(Mutex::new((None, None)));
         let w = Watcher {
             view: view.clone(),
             refresh: refresh.clone(),
             paused: paused.clone(),
+            found: found.clone(),
         };
         std::thread::spawn(move || {
             let set = |v: PhoneView| {
@@ -115,7 +122,10 @@ impl Watcher {
             }));
             let adb =
                 match tools::locate_or_install_adb(&ui, platform, &here, adb_override.as_deref()) {
-                    Ok(path) => Adb::new(path).hide_windows(true),
+                    Ok(path) => {
+                        found.lock().unwrap_or_else(|e| e.into_inner()).0 = Some(path.clone());
+                        Adb::new(path).hide_windows(true)
+                    }
                     Err(e) => return set(PhoneView::AdbProblem(e.to_string())),
                 };
             set(PhoneView::Waiting(None));
@@ -138,6 +148,10 @@ impl Watcher {
                 if key != last || refresh.swap(false, Ordering::Relaxed) || due {
                     last = key;
                     again_at = None;
+                    found.lock().unwrap_or_else(|e| e.into_inner()).1 = match devices.as_slice() {
+                        [d] => Some((d.serial.clone(), d.state.clone())),
+                        _ => None,
+                    };
                     let next = match devices.as_slice() {
                         [] => PhoneView::Waiting(usb_hint(platform)),
                         [d] if d.state == "device" => {
@@ -186,6 +200,13 @@ impl Watcher {
 
     pub fn refresh(&self) {
         self.refresh.store(true, Ordering::Relaxed);
+    }
+
+    /// adb ve bağlı tek telefonun (seri, durum) bilgisi; telefon yoksa ya da birden çoksa None.
+    pub fn phone(&self) -> Option<(PathBuf, String, String)> {
+        let found = self.found.lock().unwrap_or_else(|e| e.into_inner());
+        let (serial, state) = found.1.clone()?;
+        Some((found.0.clone()?, serial, state))
     }
 
     pub fn pause(&self, paused: bool) {

@@ -4,18 +4,20 @@
 //! sorularını olay olarak pencereye yollar; soru sorulunca iş parçacığı, pencereden cevap gelene kadar bekler.
 //! Pencere telefona giden hiçbir komutu kendisi vermez.
 
+use crate::adb::Adb;
 use crate::checksum;
 use crate::device::{self, Level};
 use crate::installer::{self, Installer, STEP_TITLES};
 use crate::platform::Platform;
+use crate::report;
 use crate::requirements::{Firmware, FormatData, Plan};
 use crate::ui::{Color, Fact, Frontend, Ui as Output, human_bytes};
 use crate::watch::{PhoneView, Watcher};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 
 /// Telefonun yeniden başlatıldığı ilk adım; buradan sonra pencere sorulmadan kapanmaz.
 const FIRST_PHONE_STEP: u8 = 5;
@@ -334,6 +336,8 @@ struct App {
     closing: bool,
     /// Açılış ekranındaki telefon kartı.
     watcher: Watcher,
+    /// "Save a log" ya da tam bugreport, sürüyorsa ya da bittiyse.
+    log_job: Option<LogJob>,
 }
 
 impl App {
@@ -347,6 +351,7 @@ impl App {
         );
         App {
             watcher,
+            log_job: None,
             platform,
             zip: opts.zip.clone().map(Zip::new),
             opts,
@@ -400,6 +405,85 @@ impl App {
         });
     }
 
+    /// Telefon kartının altında: günlüğü kaydetme düğmeleri ve son işin durumu.
+    fn log_section(&mut self, ui: &mut egui::Ui, view: &PhoneView) {
+        let android = matches!(view, PhoneView::Android { .. });
+        if !android && !matches!(view, PhoneView::Recovery { .. }) && self.log_job.is_none() {
+            return;
+        }
+        let c = Palette::of(ui);
+        let busy = self.log_job.as_ref().is_some_and(LogJob::running);
+        ui.add_space(10.0);
+        let mut start = None;
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!busy && (android || matches!(view, PhoneView::Recovery { .. })), |ui| {
+                if ui
+                    .button("Save a log")
+                    .on_hover_text("Reads the phone's logs into a zip, with personal data removed. Nothing on the phone changes.")
+                    .clicked()
+                {
+                    start = Some(false);
+                }
+                if android
+                    && ui
+                        .button("Full bug report")
+                        .on_hover_text("Android's own complete report. Takes 2-3 minutes and still contains personal data.")
+                        .clicked()
+                {
+                    start = Some(true);
+                }
+            });
+            ui.label(RichText::new("If something does not work, save a log and send it to the developer.").color(c.muted));
+        });
+        if let Some(full) = start
+            && let Some((adb, serial, state)) = self.watcher.phone()
+        {
+            let dir = crate::log_dir(self.platform, &self.opts.here);
+            self.log_job = Some(LogJob::start(adb, serial, state, dir, full, ui.ctx()));
+        }
+        let Some(job) = &self.log_job else {
+            return;
+        };
+        ui.add_space(6.0);
+        match job.view() {
+            LogState::Running(text, fraction) => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(14.0).color(c.accent));
+                    ui.label(if job.full {
+                        format!("Making the full bug report (2-3 minutes)... {text}")
+                    } else {
+                        text
+                    });
+                });
+                if let Some(f) = fraction {
+                    ui.add(egui::ProgressBar::new(f).desired_height(6.0).fill(c.accent));
+                }
+            }
+            LogState::Done(Ok((path, note))) => {
+                ui.label(
+                    RichText::new(format!("Saved: {}", installer::file_name(&path))).color(c.ok),
+                );
+                ui.label(
+                    RichText::new(path.parent().unwrap_or(Path::new("")).display().to_string())
+                        .color(c.muted),
+                );
+                ui.label(RichText::new(note).color(if job.full { c.warn } else { c.muted }));
+                ui.horizontal(|ui| {
+                    if ui.button("Show the file").clicked() {
+                        show_file(&path);
+                    }
+                    if ui.button("Copy the path").clicked() {
+                        ui.ctx().copy_text(path.display().to_string());
+                    }
+                });
+                ui.label("Send this file to the developer, for example in a private message on Telegram.");
+            }
+            LogState::Done(Err(e)) => {
+                ui.label(RichText::new(e).color(c.error));
+            }
+        }
+    }
+
     fn pick_zip(&mut self, frame: &eframe::Frame) {
         let mut dialog = rfd::FileDialog::new()
             .set_title("Choose the release zip")
@@ -423,6 +507,7 @@ impl App {
         if phone_card(ui, &view) {
             self.watcher.refresh();
         }
+        self.log_section(ui, &view);
 
         ui.add_space(24.0);
         ui.label(RichText::new("Install a Raito ROM release").size(20.0));
@@ -1087,6 +1172,87 @@ fn outline_button(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Respon
             .stroke(Stroke::new(1.0, color))
             .min_size(Vec2::new(0.0, 34.0)),
     )
+}
+
+#[derive(Clone)]
+enum LogState {
+    Running(String, Option<f32>),
+    /// (dosya, kullanıcıya not) ya da hata.
+    Done(Result<(PathBuf, String), String>),
+}
+
+/// Günlük kaydetme işi; telefonu arka planda okur.
+struct LogJob {
+    full: bool,
+    state: Arc<Mutex<LogState>>,
+}
+
+impl LogJob {
+    fn start(
+        adb: PathBuf,
+        serial: String,
+        phone_state: String,
+        dir: PathBuf,
+        full: bool,
+        ctx: &egui::Context,
+    ) -> Self {
+        let state = Arc::new(Mutex::new(LogState::Running(
+            "Reading the phone".into(),
+            None,
+        )));
+        let shared = state.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let set = |s: LogState| {
+                *shared.lock().unwrap_or_else(|e| e.into_inner()) = s;
+                ctx.request_repaint();
+            };
+            let adb = Adb::new(adb).hide_windows(true);
+            let result = if full {
+                report::bugreport(&adb, &dir, |t| set(LogState::Running(t.trim().to_string(), None))).map(|p| {
+                    (p, "This report still contains personal data (accounts, Wi-Fi names). Send it only privately.".to_string())
+                })
+            } else {
+                report::save(&adb, &serial, &phone_state, &dir, &dir, |t, f| {
+                    set(LogState::Running(t.to_string(), Some(f)))
+                })
+                .map(|saved| {
+                    let removed: Vec<String> = saved
+                        .removed
+                        .iter()
+                        .map(|(k, n)| format!("{k} ({n})"))
+                        .collect();
+                    let note = if removed.is_empty() {
+                        "No personal data was found in it.".to_string()
+                    } else {
+                        format!("Removed from it: {}.", removed.join(", "))
+                    };
+                    (saved.path, note)
+                })
+            };
+            set(LogState::Done(result));
+        });
+        LogJob { full, state }
+    }
+
+    fn view(&self) -> LogState {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn running(&self) -> bool {
+        matches!(self.view(), LogState::Running(..))
+    }
+}
+
+/// Dosyayı klasöründe seçili gösterir (Windows); diğerlerinde klasörü açar.
+fn show_file(path: &Path) {
+    if cfg!(windows) {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path.as_os_str());
+        let _ = std::process::Command::new("explorer").arg(arg).spawn();
+    } else if let Some(dir) = path.parent() {
+        open_folder(dir);
+    }
 }
 
 fn open_folder(dir: &Path) {

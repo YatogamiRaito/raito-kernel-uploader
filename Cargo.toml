@@ -19,6 +19,7 @@ sha2 = "0.11.3"
 thiserror = "2.0.21"
 # Windows'ta SChannel, Linux'ta OpenSSL, macOS'ta Security.framework kullanılır.
 ureq = { version = "3.6.0", default-features = false, features = ["native-tls", "gzip"] }
+regex = "1"
 zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]

@@ -106,7 +106,7 @@ impl Snapshot {
 }
 
 /// `[ro.boot.bootloader]: [G780GXXSHEYJ1]`
-fn parse_getprop(lines: &[&str]) -> HashMap<String, String> {
+pub fn parse_getprop(lines: &[&str]) -> HashMap<String, String> {
     lines
         .iter()
         .filter_map(|l| {

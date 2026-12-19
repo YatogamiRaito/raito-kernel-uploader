@@ -1,0 +1,485 @@
+//! "Save a log": telefondan sorunu anlamaya yetecek kayıtları okur, kişisel bilgileri siler ve tek bir zip'e
+//! yazar. Kullanıcı o dosyayı geliştiriciye kendisi gönderir; uygulama hiçbir yere bir şey göndermez.
+//! Telefonda hiçbir şey değişmez: yalnızca okuyan komutlar çalışır, root istenmez.
+
+use crate::adb::Adb;
+use crate::device::{self, Level, Snapshot};
+use crate::requirements::{self, Firmware, ReleaseInfo};
+use regex::{Captures, Regex};
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Android açıkken okunanlar. Çift tırnak yok (Windows'ta argüman aktarımı); hata mesajları dosyaya girer.
+const ANDROID: &[(&str, &str)] = &[
+    ("getprop.txt", "getprop"),
+    ("logcat.txt", "logcat -d -v threadtime -b main,system,crash"),
+    // am_anr, am_crash, am_low_memory, am_kill ve benzerleri.
+    ("events.txt", "logcat -d -v threadtime -b events"),
+    ("kernel.txt", "dmesg 2>&1; true"),
+    (
+        "memory.txt",
+        "cat /proc/meminfo; for f in /proc/pressure/memory /proc/pressure/cpu /proc/pressure/io /sys/block/zram0/disksize /sys/block/zram0/mm_stat; do echo; echo == $f; cat $f 2>&1; done; echo; dumpsys meminfo",
+    ),
+    (
+        "cpu.txt",
+        "dumpsys cpuinfo; echo; top -b -n 1 -m 40; echo; for c in /sys/devices/system/cpu/cpu[0-9]*; do echo ${c##*/} cur=$(cat $c/cpufreq/scaling_cur_freq 2>/dev/null) max=$(cat $c/cpufreq/scaling_max_freq 2>/dev/null) governor=$(cat $c/cpufreq/scaling_governor 2>/dev/null); done",
+    ),
+    (
+        "thermal.txt",
+        "dumpsys thermalservice; echo; for z in /sys/class/thermal/thermal_zone*; do echo $(cat $z/type 2>/dev/null) $(cat $z/temp 2>/dev/null); done",
+    ),
+    ("graphics.txt", "dumpsys gfxinfo"),
+    ("battery.txt", "dumpsys battery"),
+    ("storage.txt", "df -h; echo; dumpsys diskstats"),
+    ("apps.txt", "pm list packages -3"),
+];
+
+/// Recovery'de (adb orada root'tur) okunanlar: AOSP'nin standart yolları ve genel komutlar.
+const RECOVERY: &[(&str, &str)] = &[
+    ("getprop.txt", "getprop"),
+    ("recovery.txt", "cat /tmp/recovery.log 2>&1; true"),
+    (
+        "last-install.txt",
+        "ls -l /cache/recovery 2>&1; echo; cat /cache/recovery/last_log 2>&1; true",
+    ),
+    ("kernel.txt", "dmesg 2>&1; true"),
+    ("logcat.txt", "logcat -d -v threadtime 2>&1; true"),
+    ("mounts.txt", "cat /proc/mounts; echo; df -h 2>&1; true"),
+];
+
+/// Önceki kurulumların günlüklerinden kaç tanesi eklenir (en yeniler).
+const APP_LOGS: usize = 3;
+
+#[derive(Debug)]
+pub struct Saved {
+    pub path: PathBuf,
+    pub files: usize,
+    /// Silinen kişisel bilgi türleri ve kaç kez.
+    pub removed: BTreeMap<&'static str, usize>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kişisel bilgileri silme
+// ---------------------------------------------------------------------------------------------
+
+/// getprop'ta değeri kişisel olan özellikler.
+fn is_private_prop(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [
+        "serial",
+        "imei",
+        "meid",
+        "iccid",
+        "imsi",
+        "msisdn",
+        "phone_number",
+        "line1",
+        "bt.addr",
+        "macaddr",
+        "mac_addr",
+        "wifimac",
+        "btmac",
+    ]
+    .iter()
+    .any(|k| n.contains(k))
+}
+
+pub struct Redactor {
+    /// Tam olarak bilinen gizli değerler (seri numarası vb.).
+    secrets: Vec<String>,
+    rules: Vec<(Regex, &'static str)>,
+    pub removed: BTreeMap<&'static str, usize>,
+}
+
+impl Redactor {
+    pub fn new(serial: &str, getprop: &str) -> Self {
+        let lines: Vec<&str> = getprop.lines().collect();
+        let mut secrets: Vec<String> = device::parse_getprop(&lines)
+            .into_iter()
+            .filter(|(k, v)| is_private_prop(k) && v.trim().len() >= 4)
+            .map(|(_, v)| v.trim().to_string())
+            .collect();
+        if serial.len() >= 4 {
+            secrets.push(serial.to_string());
+        }
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        secrets.dedup();
+        let rule = |re: &str, label| (Regex::new(re).expect("regex"), label);
+        Redactor {
+            secrets,
+            rules: vec![
+                rule(
+                    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+                    "e-mail addresses",
+                ),
+                // ICCID (SIM kart numarası) 89 ile başlar; 15 haneli IMEI/IMSI kuralından önce.
+                rule(r"\b89\d{16,18}\b", "SIM card numbers"),
+                rule(r"\b\d{15}\b", "IMEI / IMSI numbers"),
+                rule(r"(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b", "MAC addresses"),
+                rule(r"\+\d{8,15}\b", "phone numbers"),
+                rule(
+                    r#"(?i)\b(ssid|wifi ?name)(\s*[=:]\s*)("[^"]*"|[^\s,;}\]]+)"#,
+                    "Wi-Fi names",
+                ),
+                rule(
+                    r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b",
+                    "IP addresses",
+                ),
+            ],
+            removed: BTreeMap::new(),
+        }
+    }
+
+    pub fn clean(&mut self, text: &str) -> String {
+        let mut out = text.to_string();
+        for secret in &self.secrets {
+            let n = out.matches(secret.as_str()).count();
+            if n > 0 {
+                out = out.replace(secret.as_str(), "<serial>");
+                *self
+                    .removed
+                    .entry("serial numbers and device ids")
+                    .or_default() += n;
+            }
+        }
+        for (re, label) in &self.rules {
+            let mut n = 0;
+            let replaced = re.replace_all(&out, |c: &Captures| {
+                let whole = &c[0];
+                match *label {
+                    "IP addresses" if ["127.0.0.1", "0.0.0.0"].contains(&whole) => {
+                        whole.to_string()
+                    }
+                    "Wi-Fi names" => {
+                        n += 1;
+                        format!("{}{}<wifi>", &c[1], &c[2])
+                    }
+                    _ => {
+                        n += 1;
+                        let tag = match *label {
+                            "e-mail addresses" => "<email>",
+                            "SIM card numbers" => "<iccid>",
+                            "IMEI / IMSI numbers" => "<imei>",
+                            "MAC addresses" => "<mac>",
+                            "phone numbers" => "<phone>",
+                            _ => "<ip>",
+                        };
+                        tag.to_string()
+                    }
+                }
+            });
+            if n > 0 {
+                out = replaced.into_owned();
+                *self.removed.entry(label).or_default() += n;
+            }
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Toplama
+// ---------------------------------------------------------------------------------------------
+
+fn shell(adb: &Adb, command: &str) -> String {
+    match adb.output(&["shell", command]) {
+        Ok((_, text)) => text,
+        Err(e) => format!("adb could not be started: {e}\n"),
+    }
+}
+
+/// Ekranda gösterilen telefon bilgisi ve sağlık kontrolü, düz metin.
+pub fn status_text(s: &Snapshot) -> String {
+    let mut out = String::new();
+    for (k, v) in device::summary(s) {
+        out.push_str(&format!("{k:<17} {v}\n"));
+    }
+    let findings = device::diagnose(s);
+    out.push_str(&match device::problems(&findings) {
+        0 => "\nHealth check: looks healthy\n".to_string(),
+        n => format!("\nHealth check: {n} problem(s) found\n"),
+    });
+    for f in findings {
+        let tag = match f.level {
+            Level::Error => "PROBLEM",
+            Level::Warning => "WARNING",
+            Level::Info => "INFO",
+        };
+        out.push_str(&format!("\n[{tag}] {}\n    {}\n", f.title, f.detail));
+    }
+    out
+}
+
+fn recovery_text(getprop: &str) -> String {
+    let lines: Vec<&str> = getprop.lines().collect();
+    let props = device::parse_getprop(&lines);
+    let bootloader = props.get("ro.boot.bootloader").map_or("", |v| v.trim());
+    let firmware = match requirements::check_firmware(Some(bootloader), &ReleaseInfo::default()) {
+        Firmware::Ok { .. } => "new enough".to_string(),
+        Firmware::TooOld { min, .. } => format!("TOO OLD, needs {min} or newer"),
+        Firmware::NotChecked { .. } => "not checked".to_string(),
+    };
+    format!(
+        "The phone was in its recovery.\nPhone             {}\nFirmware          {bootloader} ({firmware})\nRecovery          {}\n",
+        crate::installer::model_from_bootloader(bootloader).unwrap_or("not supported"),
+        props.get("ro.build.display.id").map_or("", |v| v.trim()),
+    )
+}
+
+/// En yeni önce, bu uygulamanın kurulum günlükleri.
+fn app_logs(dir: &Path) -> Vec<PathBuf> {
+    let mut logs: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|n| n.starts_with("raito-kernel-uploader-") && n.ends_with(".log"))
+        })
+        .collect();
+    logs.sort();
+    logs.reverse();
+    logs.truncate(APP_LOGS);
+    logs
+}
+
+fn readme(state: &str, files: &[String], removed: &BTreeMap<&'static str, usize>) -> String {
+    let mut out = format!(
+        "Log saved by Raito Kernel Uploader {} with the phone in {}.\n\
+         Only commands that read were run; nothing on the phone was changed.\n\n\
+         Files:\n",
+        env!("CARGO_PKG_VERSION"),
+        if state == "recovery" {
+            "its recovery"
+        } else {
+            "Android"
+        }
+    );
+    for f in files {
+        out.push_str(&format!("  {f}\n"));
+    }
+    out.push_str("\nRemoved before saving (replaced with <serial>, <imei>, <email>, <phone>, <mac>, <wifi>, <ip>, <iccid>):\n");
+    if removed.is_empty() {
+        out.push_str("  nothing was found\n");
+    }
+    for (what, n) in removed {
+        out.push_str(&format!("  {what}: {n}\n"));
+    }
+    out.push_str(
+        "\napps.txt lists the installed apps and logcat.txt may still name apps you used. \
+         Read the files before sending them if that matters to you.\n",
+    );
+    out
+}
+
+/// Telefonu okur ve `dir` içine `raito-log-<telefonun saati>.zip` yazar. `progress(metin, oran)`.
+pub fn save(
+    adb: &Adb,
+    serial: &str,
+    state: &str,
+    dir: &Path,
+    logs_dir: &Path,
+    mut progress: impl FnMut(&str, f32),
+) -> Result<Saved, String> {
+    let items = match state {
+        "device" => ANDROID,
+        "recovery" => RECOVERY,
+        "sideload" => {
+            return Err("In sideload mode the phone only accepts a zip; nothing can be read. Start Android or the recovery menu.".into());
+        }
+        other => {
+            return Err(format!(
+                "The phone is in '{other}' mode and cannot be read."
+            ));
+        }
+    };
+    let total = items.len() + 2;
+    progress("Reading the phone", 0.0);
+    let getprop = shell(adb, "getprop");
+    if getprop.trim().is_empty() {
+        return Err("The phone did not answer. Unlock it and try again.".into());
+    }
+    let mut redactor = Redactor::new(serial, &getprop);
+
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let summary = if state == "device" {
+        status_text(&device::parse_snapshot(
+            &shell(adb, device::STATUS_PROBE)
+                .lines()
+                .map(String::from)
+                .collect::<Vec<_>>(),
+        ))
+    } else {
+        recovery_text(&getprop)
+    };
+    entries.push(("phone.txt".into(), redactor.clean(&summary)));
+    for (i, (name, command)) in items.iter().enumerate() {
+        progress(&format!("Reading {name}"), (i + 1) as f32 / total as f32);
+        let text = if *name == "getprop.txt" {
+            getprop.clone()
+        } else {
+            shell(adb, command)
+        };
+        entries.push(((*name).to_string(), redactor.clean(&text)));
+    }
+    for log in app_logs(logs_dir) {
+        if let (Some(name), Ok(text)) = (
+            log.file_name().and_then(OsStr::to_str),
+            fs::read_to_string(&log),
+        ) {
+            entries.push((format!("app-logs/{name}"), redactor.clean(&text)));
+        }
+    }
+
+    progress("Writing the zip", (total - 1) as f32 / total as f32);
+    let stamp = shell(adb, "date +%Y%m%d-%H%M%S");
+    let stamp = stamp.trim();
+    let stamp = if stamp.len() == 15 && stamp.chars().all(|c| c.is_ascii_digit() || c == '-') {
+        stamp.to_string()
+    } else {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            .to_string()
+    };
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(format!("raito-log-{stamp}.zip"));
+    let names: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
+    let note = readme(state, &names, &redactor.removed);
+    write_zip(
+        &path,
+        std::iter::once(("README.txt".to_string(), note)).chain(entries),
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    progress("Saved", 1.0);
+    Ok(Saved {
+        path,
+        files: names.len() + 1,
+        removed: redactor.removed,
+    })
+}
+
+fn write_zip(
+    path: &Path,
+    entries: impl IntoIterator<Item = (String, String)>,
+) -> std::io::Result<()> {
+    let mut w = zip::ZipWriter::new(File::create(path)?);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for (name, text) in entries {
+        w.start_file(name, opts).map_err(std::io::Error::other)?;
+        w.write_all(text.as_bytes())?;
+    }
+    w.finish().map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+/// Tam `adb bugreport`: Android'in kendi raporu, 2–3 dakika sürer. Kişisel bilgiler silinmez.
+pub fn bugreport(adb: &Adb, dir: &Path, mut on_text: impl FnMut(&str)) -> Result<PathBuf, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let before: Vec<PathBuf> = bugreports(dir);
+    let rc = adb
+        .captured(&[OsStr::new("bugreport"), dir.as_os_str()], |t| on_text(t))
+        .map_err(|e| format!("adb could not be started: {e}"))?;
+    let made = bugreports(dir).into_iter().find(|p| !before.contains(p));
+    match (rc, made) {
+        (0, Some(path)) => Ok(path),
+        (_, Some(path)) => Ok(path),
+        (rc, None) => Err(format!(
+            "adb bugreport failed (exit code {rc}). Unlock the phone and try again."
+        )),
+    }
+}
+
+fn bugreports(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|n| n.starts_with("bugreport") && n.ends_with(".zip"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GETPROP: &str = "[ro.serialno]: [RF8R00TEST1]\n[ro.boot.serialno]: [c0ffee12]\n[ril.serialnumber]: [R58N1TEST]\n[ro.boot.bootloader]: [G780GXXSHEYJ1]\n[persist.sys.timezone]: [Europe/Istanbul]\n";
+
+    #[test]
+    fn personal_data_is_removed() {
+        let mut r = Redactor::new("RF8R00TEST1", GETPROP);
+        let text = "serial RF8R00TEST1 boot c0ffee12 ril R58N1TEST\n\
+                    Account {name=someone.test@gmail.com, type=com.google}\n\
+                    imei=356938035643809 iccid 8990011234567890123\n\
+                    wlan0 addr 3c:5a:b4:01:02:03 SSID: \"Home Wifi 5G\", BSSID: aa:bb:cc:dd:ee:ff\n\
+                    ssid=Office call from +905551234567 dns 192.168.1.1 lo 127.0.0.1\n\
+                    kernel 4.19.325 at 12-19 16:58:01.120 pid 1402 uptime +12m30s bl G780GXXSHEYJ1";
+        let out = r.clean(text);
+        for gone in [
+            "RF8R00TEST1",
+            "c0ffee12",
+            "R58N1TEST",
+            "someone.test@gmail.com",
+            "356938035643809",
+            "8990011234567890123",
+            "3c:5a:b4:01:02:03",
+            "Home Wifi",
+            "Office",
+            "+905551234567",
+            "192.168.1.1",
+        ] {
+            assert!(!out.contains(gone), "{gone} left in:\n{out}");
+        }
+        for kept in [
+            "127.0.0.1",
+            "4.19.325",
+            "12-19 16:58:01.120",
+            "pid 1402",
+            "+12m30s",
+            "G780GXXSHEYJ1",
+        ] {
+            assert!(out.contains(kept), "{kept} lost in:\n{out}");
+        }
+        assert!(
+            out.contains("SSID: <wifi>") && out.contains("ssid=<wifi>"),
+            "{out}"
+        );
+        assert_eq!(r.removed["serial numbers and device ids"], 3);
+        assert_eq!(r.removed["e-mail addresses"], 1);
+        assert_eq!(r.removed["MAC addresses"], 2);
+        assert_eq!(r.removed["Wi-Fi names"], 2);
+        // Bootloader ve saat dilimi kişisel değildir.
+        assert!(
+            !r.secrets
+                .iter()
+                .any(|s| s.contains("G780G") || s.contains("Istanbul"))
+        );
+    }
+
+    #[test]
+    fn readme_lists_what_was_removed() {
+        let mut removed = BTreeMap::new();
+        removed.insert("e-mail addresses", 2);
+        let text = readme(
+            "device",
+            &["phone.txt".into(), "logcat.txt".into()],
+            &removed,
+        );
+        assert!(text.contains("in Android"));
+        assert!(text.contains("  logcat.txt\n"));
+        assert!(text.contains("e-mail addresses: 2"));
+        assert!(readme("recovery", &[], &BTreeMap::new()).contains("nothing was found"));
+    }
+}
