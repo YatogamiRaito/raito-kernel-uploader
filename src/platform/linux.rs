@@ -86,9 +86,7 @@ impl Platform for LinuxPlatform {
 
     fn usb_driver_hint(&self) -> &'static [&'static str] {
         &[
-            "    Linux sees the sideload device but this user cannot open it. Add a udev rule, for example",
-            "    /etc/udev/rules.d/51-android.rules with: SUBSYSTEM==\"usb\", ATTR{idVendor}==\"18d1\", MODE=\"0666\"",
-            "    (and the same line for 04e8), then run 'sudo udevadm control --reload-rules' and replug the cable.",
+            "    Linux sees the sideload device but this user cannot open it. Add a udev rule, for example /etc/udev/rules.d/51-android.rules with: SUBSYSTEM==\"usb\", ATTR{idVendor}==\"18d1\", MODE=\"0666\" (and the same line for 04e8), then run 'sudo udevadm control --reload-rules' and replug the cable.",
         ]
     }
 

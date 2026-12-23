@@ -157,20 +157,25 @@ pub fn locate_or_install_adb(
     Ok(adb)
 }
 
-/// HTTPS indirme. Sistem sertifika deposu ve sistem proxy ortam değişkenleri kullanılır.
-fn download(ui: &Ui, url: &str, dest: &Path) -> io::Result<()> {
+/// HTTPS istemcisi. Sistem sertifika deposu ve sistem proxy ortam değişkenleri kullanılır.
+pub fn agent(timeout: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    ureq::Agent::config_builder()
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
                 .root_certs(RootCerts::PlatformVerifier)
                 .build(),
         )
-        .timeout_global(Some(Duration::from_secs(15 * 60)))
+        .user_agent(concat!("raito-kernel-uploader/", env!("CARGO_PKG_VERSION")))
+        .timeout_global(Some(timeout))
         .build()
-        .into();
-    let response = agent
+        .into()
+}
+
+/// `url`'yi `dest`'e indirir; `on(alınan, toplam)`. Bağlantı yarıda koptuysa hata verir.
+pub fn fetch_to(url: &str, dest: &Path, on: &mut dyn FnMut(u64, Option<u64>)) -> io::Result<()> {
+    let response = agent(Duration::from_secs(15 * 60))
         .get(url)
         .call()
         .map_err(|e| io::Error::other(e.to_string()))?;
@@ -179,7 +184,6 @@ fn download(ui: &Ui, url: &str, dest: &Path) -> io::Result<()> {
     let mut file = File::create(dest)?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut done = 0u64;
-    let mut throttle = Throttle::new();
     loop {
         let n = reader.read(&mut buf)?;
         if n == 0 {
@@ -187,16 +191,7 @@ fn download(ui: &Ui, url: &str, dest: &Path) -> io::Result<()> {
         }
         file.write_all(&buf[..n])?;
         done += n as u64;
-        if throttle.ready() {
-            match total {
-                Some(t) => ui.progress_at(
-                    &format!("{} / {}", human_bytes(done), human_bytes(t)),
-                    done,
-                    t,
-                ),
-                None => ui.progress(&human_bytes(done)),
-            }
-        }
+        on(done, total);
     }
     file.flush()?;
     // Ek: bağlantı yarıda koptuysa eksik dosyayla devam etme.
@@ -209,7 +204,26 @@ fn download(ui: &Ui, url: &str, dest: &Path) -> io::Result<()> {
             human_bytes(t)
         )));
     }
-    ui.progress(&format!("{} downloaded", human_bytes(done)));
+    Ok(())
+}
+
+fn download(ui: &Ui, url: &str, dest: &Path) -> io::Result<()> {
+    let mut throttle = Throttle::new();
+    let mut got = 0;
+    fetch_to(url, dest, &mut |done, total| {
+        got = done;
+        if throttle.ready() {
+            match total {
+                Some(t) => ui.progress_at(
+                    &format!("{} / {}", human_bytes(done), human_bytes(t)),
+                    done,
+                    t,
+                ),
+                None => ui.progress(&human_bytes(done)),
+            }
+        }
+    })?;
+    ui.progress(&format!("{} downloaded", human_bytes(got)));
     Ok(())
 }
 

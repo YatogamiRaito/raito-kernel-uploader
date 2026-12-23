@@ -4,6 +4,7 @@
 //! kaydırınca siler. Burada sağ tık menüsü var: seçili metin, farenin altındaki yazı ve sayfanın tamamı. Yazı,
 //! widget'lardan değil çizilen metinden okunur; böylece sonradan eklenen yazılar da kendiliğinden kapsanır.
 
+use crate::lang::tr;
 use eframe::egui::{self, Pos2, Rect, Shape, Vec2};
 
 /// Düğmede yazının çevresine tıklamak da yazıya tıklamak sayılır.
@@ -70,16 +71,18 @@ impl CopyMenu {
                     ui.set_max_width(340.0);
                     ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                         if !open.selected.is_empty()
-                            && ui.button("Copy the selected text").clicked()
+                            && ui.button(tr("Copy the selected text")).clicked()
                         {
                             copied = Some(open.selected.clone());
                         }
                         if let Some(text) = &open.under
-                            && ui.button(format!("Copy \"{}\"", shorten(text))).clicked()
+                            && ui
+                                .button(format!("{} \"{}\"", tr("Copy"), shorten(text)))
+                                .clicked()
                         {
                             copied = Some(text.clone());
                         }
-                        if ui.button("Copy everything on this page").clicked() {
+                        if ui.button(tr("Copy everything on this page")).clicked() {
                             copied = Some(page());
                         }
                     });

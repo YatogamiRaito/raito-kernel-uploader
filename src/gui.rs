@@ -8,12 +8,15 @@ use crate::adb::Adb;
 use crate::checksum;
 use crate::copy::CopyMenu;
 use crate::device::{self, Level};
+use crate::github::{self, Release};
+use crate::guide::{self, Files};
 use crate::installer::{self, Installer, STEP_TITLES};
+use crate::lang::tr;
 use crate::platform::Platform;
 use crate::recovery;
 use crate::report;
 use crate::requirements::{Firmware, FormatData, Plan};
-use crate::ui::{Color, Fact, Frontend, Ui as Output, human_bytes};
+use crate::ui::{Color, End, Fact, Frontend, Ui as Output, human_bytes};
 use crate::watch::{PhoneView, Watcher};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke, Vec2};
 use std::path::{Path, PathBuf};
@@ -29,6 +32,8 @@ pub struct Options {
     pub adb: Option<PathBuf>,
     /// Uygulamanın bulunduğu klasör.
     pub here: PathBuf,
+    /// GitHub'a yeni sürüm sorulsun mu?
+    pub update_check: bool,
 }
 
 /// Pencere açılamadıysa `opened` false'tur ve çağıran konsola dönebilir.
@@ -95,6 +100,7 @@ enum Event {
     Progress(String, Option<f32>),
     Fact(Fact, String),
     Plan(Plan),
+    End(End),
     /// Cevap `Sender`a yazılır; None: kullanıcı vazgeçti.
     Ask(Question, Sender<Option<String>>),
     Finished(Result<(), String>),
@@ -121,40 +127,37 @@ impl Channel {
 
 impl Frontend for Channel {
     fn line(&self, text: &str, color: Color) {
-        self.send(Event::Line(text.to_string(), color));
+        self.send(Event::Line(tr(text), color));
     }
 
     fn step(&self, number: u8, total: u8, title: &str) {
         self.send(Event::Step(number));
         self.line("", Color::Plain);
-        self.line(&format!("[{number}/{total}] {title}"), Color::Green);
+        self.line(&format!("[{number}/{total}] {}", tr(title)), Color::Green);
     }
 
     fn progress(&self, text: &str, fraction: Option<f32>) {
-        self.send(Event::Progress(text.to_string(), fraction));
+        self.send(Event::Progress(tr(text), fraction));
     }
 
     fn confirm(&self, what: &str, risky: bool) -> bool {
         self.ask(Question::Confirm {
-            what: what.to_string(),
+            what: tr(what),
             risky,
         })
         .is_some()
     }
 
     fn retry(&self, what: &str) -> bool {
-        self.ask(Question::Retry {
-            what: what.to_string(),
-        })
-        .is_some()
+        self.ask(Question::Retry { what: tr(what) }).is_some()
     }
 
     fn choose(&self, what: &str, options: &[(&str, &str)]) -> Option<String> {
         self.ask(Question::Choose {
-            what: what.to_string(),
+            what: tr(what),
             options: options
                 .iter()
-                .map(|(answer, label)| (answer.to_string(), label.to_string()))
+                .map(|(answer, label)| (answer.to_string(), tr(label)))
                 .collect(),
         })
     }
@@ -174,6 +177,10 @@ impl Frontend for Channel {
     fn plan(&self, plan: &Plan) {
         self.send(Event::Plan(plan.clone()));
     }
+
+    fn end(&self, end: &End) {
+        self.send(Event::End(end.clone()));
+    }
 }
 
 /// Başlatılmış bir kurulumun pencerede gösterilen durumu.
@@ -185,6 +192,7 @@ struct Run {
     progress: Option<(String, Option<f32>)>,
     facts: Vec<(Fact, String)>,
     plan: Option<Plan>,
+    end: Option<End>,
     question: Option<(Question, Sender<Option<String>>)>,
     result: Option<Result<(), String>>,
 }
@@ -204,23 +212,28 @@ impl Run {
             ("Installed ROM", Fact::InstalledRom),
             ("Recovery", Fact::Recovery),
         ] {
-            out.push_str(&format!("{name}: {}\n", self.fact(fact)));
+            out.push_str(&format!("{}: {}\n", tr(name), self.fact(fact)));
         }
         if let Some(plan) = &self.plan {
             for line in plan.reasons.iter().chain(&plan.notes) {
-                out.push_str(&format!("{line}\n"));
+                out.push_str(&format!("{}\n", tr(line)));
             }
         }
         match &self.question {
             Some((Question::Confirm { what, .. } | Question::Retry { what }, _)) => {
                 out.push_str(&format!("{what}\n"));
             }
-            Some((Question::Choose { what, .. }, _)) => out.push_str(&format!("Choose {what}.\n")),
+            Some((Question::Choose { what, .. }, _)) => {
+                out.push_str(&format!("{}\n", tr("Choose {}.").replace("{}", what)));
+            }
             None => {}
         }
         match &self.result {
-            Some(Ok(())) => out.push_str("The release was sent\n"),
-            Some(Err(e)) => out.push_str(&format!("Not installed: {e}\n")),
+            Some(Ok(())) => {
+                let (title, text, _) = self.ending();
+                out.push_str(&format!("{title}\n{text}\n"));
+            }
+            Some(Err(e)) => out.push_str(&format!("{}: {e}\n", tr("Not installed"))),
             None => {}
         }
         out.push_str(&format!("\n{}", self.log_text()));
@@ -236,6 +249,7 @@ impl Run {
             progress: None,
             facts: Vec::new(),
             plan: None,
+            end: None,
             question: None,
             result: None,
         }
@@ -265,7 +279,7 @@ impl Run {
             if let Err(e) = &result {
                 out.error(&e.to_string());
             }
-            let _ = events.send(Event::Finished(result.map_err(|e| e.to_string())));
+            let _ = events.send(Event::Finished(result.map_err(|e| tr(&e.to_string()))));
             ctx.request_repaint();
         });
         run
@@ -311,9 +325,42 @@ impl Run {
                 None => self.facts.push((fact, value)),
             },
             Event::Plan(p) => self.plan = Some(p),
+            Event::End(e) => self.end = Some(e),
             Event::Ask(question, reply) => self.question = Some((question, reply)),
             Event::Finished(result) => self.finish(result),
         }
+    }
+
+    /// Hatasız biten kurulumun başlığı, açıklaması ve sonuç kesin mi.
+    fn ending(&self) -> (String, String, bool) {
+        let (title, text, sure) = match &self.end {
+            Some(End::Running(rom)) => (
+                "Installed, and Android has started",
+                format!("{rom} is running on the phone."),
+                true,
+            ),
+            Some(End::Installed) => (
+                "Installed",
+                "The first start can take several minutes: do not turn the phone off while the Samsung logo is shown."
+                    .into(),
+                true,
+            ),
+            Some(End::NotSeen) => (
+                "Installed, but the start was not seen from here",
+                "If the phone works, nothing else is needed. If it is still on the Samsung logo, follow 'If the first boot \
+                 does not finish' in the README."
+                    .into(),
+                false,
+            ),
+            Some(End::Sent) | None => (
+                "The release was sent",
+                "The recovery's result could not be read here. Check on the phone that the install ended without errors, then \
+                 restart into the system (Reboot > System)."
+                    .into(),
+                false,
+            ),
+        };
+        (tr(title), tr(&text), sure)
     }
 
     fn finish(&mut self, result: Result<(), String>) {
@@ -381,6 +428,10 @@ struct App {
     log_root: bool,
     /// Her yazı için sağ tık menüsü.
     copy: CopyMenu,
+    /// İlk kurulum rehberi açıksa.
+    guide: Option<Guide>,
+    /// Bu uygulamanın daha yeni sürümü; açılışta bir kez sorulur.
+    newer: Arc<Mutex<Option<Release>>>,
 }
 
 impl App {
@@ -392,8 +443,18 @@ impl App {
             opts.adb.clone(),
             std::sync::Arc::new(move || wake.request_repaint()),
         );
+        let newer = Arc::new(Mutex::new(None));
+        if opts.update_check {
+            let (found, wake) = (newer.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                *found.lock().unwrap_or_else(|e| e.into_inner()) = github::newer_self();
+                wake.request_repaint();
+            });
+        }
         App {
             watcher,
+            guide: None,
+            newer,
             log_job: None,
             log_root: false,
             copy: CopyMenu::default(),
@@ -430,20 +491,20 @@ impl App {
         egui::Modal::new(egui::Id::unique("closing")).show(ctx, |ui| {
             ui.set_width(420.0);
             let c = Palette::of(ui);
-            ui.label(RichText::new("The install is still running").size(18.0));
+            ui.label(RichText::new(tr("The install is still running")).size(18.0));
             ui.add_space(6.0);
-            ui.label(if self.run.as_ref().is_some_and(Run::sending) {
+            ui.label(tr(if self.run.as_ref().is_some_and(Run::sending) {
                 "Closing now can leave the phone with a half-written system that does not start."
             } else {
                 "The release has not been sent yet. If you close now, the phone stays in its recovery; \
                  restart it from there to use it again."
-            });
+            }));
             ui.add_space(14.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary_button(ui, "Keep installing").clicked() {
+                if primary_button(ui, &tr("Keep installing")).clicked() {
                     self.closing = false;
                 }
-                if outline_button(ui, "Close anyway", c.error).clicked() {
+                if outline_button(ui, &tr("Close anyway"), c.error).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -463,30 +524,33 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!busy && (android || matches!(view, PhoneView::Recovery { .. })), |ui| {
                 if ui
-                    .button("Save a log")
-                    .on_hover_text("Reads the phone's logs into a zip, with personal data removed. Nothing on the phone changes.")
+                    .button(tr("Save a log"))
+                    .on_hover_text(tr("Reads the phone's logs into a zip, with personal data removed. Nothing on the phone changes."))
                     .clicked()
                 {
                     start = Some(false);
                 }
                 if android
                     && ui
-                        .button("Full bug report")
-                        .on_hover_text("Android's own complete report. Takes 2-3 minutes and still contains personal data.")
+                        .button(tr("Full bug report"))
+                        .on_hover_text(tr("Android's own complete report. Takes 2-3 minutes and still contains personal data."))
                         .clicked()
                 {
                     start = Some(true);
                 }
             });
-            ui.label(RichText::new("If something does not work, save a log and send it to the developer.").color(c.muted));
+            ui.label(RichText::new(tr("If something does not work, save a log and send it to the developer.")).color(c.muted));
         });
         if android {
             ui.add_enabled_ui(!busy, |ui| {
-                ui.checkbox(&mut self.log_root, "Include the root modules in the log")
-                    .on_hover_text(
-                        "For phones with root: reads the module list and the kernel log with root. \
+                ui.checkbox(
+                    &mut self.log_root,
+                    tr("Include the root modules in the log"),
+                )
+                .on_hover_text(tr(
+                    "For phones with root: reads the module list and the kernel log with root. \
                          Nothing is changed. Allow root for Shell in the root manager.",
-                    );
+                ));
             });
         }
         if let Some(full) = start
@@ -512,9 +576,12 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(14.0).color(c.accent));
                     ui.label(if job.full {
-                        format!("Making the full bug report (2-3 minutes)... {text}")
+                        format!(
+                            "{} {text}",
+                            tr("Making the full bug report (2-3 minutes)...")
+                        )
                     } else {
-                        text
+                        tr(&text)
                     });
                 });
                 if let Some(f) = fraction {
@@ -523,27 +590,28 @@ impl App {
             }
             LogState::Done(Ok((path, note))) => {
                 ui.label(
-                    RichText::new(format!("Saved: {}", installer::file_name(&path))).color(c.ok),
+                    RichText::new(tr(&format!("Saved: {}", installer::file_name(&path))))
+                        .color(c.ok),
                 );
                 ui.label(
                     RichText::new(path.parent().unwrap_or(Path::new("")).display().to_string())
                         .color(c.muted),
                 );
-                ui.label(RichText::new(note).color(if job.full { c.warn } else { c.muted }));
+                ui.label(RichText::new(tr(&note)).color(if job.full { c.warn } else { c.muted }));
                 ui.horizontal(|ui| {
-                    if ui.button("Show the file").clicked() {
+                    if ui.button(tr("Show the file")).clicked() {
                         show_file(&path);
                     }
-                    if ui.button("Copy the path").clicked() {
+                    if ui.button(tr("Copy the path")).clicked() {
                         ui.ctx().copy_text(path.display().to_string());
                     }
                 });
-                ui.label(
+                ui.label(tr(
                     "Send this file to the developer in a private message, not in a public group.",
-                );
+                ));
             }
             LogState::Done(Err(e)) => {
-                ui.label(RichText::new(e).color(c.error));
+                ui.label(RichText::new(tr(&e)).color(c.error));
             }
         }
     }
@@ -556,6 +624,10 @@ impl App {
         )];
         if let Some(run) = &self.run {
             parts.push(run.text());
+            return parts.join("\n\n");
+        }
+        if let Some(guide) = &self.guide {
+            parts.push(guide.text());
             return parts.join("\n\n");
         }
         parts.push(view_text(&self.watcher.view()));
@@ -575,7 +647,7 @@ impl App {
 
     fn pick_zip(&mut self, frame: &eframe::Frame) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Choose the release zip")
+            .set_title(tr("Choose the release zip"))
             .add_filter("Release zip", &["zip"])
             .set_parent(frame);
         if let Some(dir) = self.zip.as_ref().and_then(|z| z.path.parent()) {
@@ -590,7 +662,7 @@ impl App {
 
     fn start_screen(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
         let c = Palette::of(ui);
-        ui.label(RichText::new("Your phone").size(24.0));
+        ui.label(RichText::new(tr("Your phone")).size(24.0));
         ui.add_space(8.0);
         let view = self.watcher.view();
         if phone_card(ui, &view) {
@@ -599,12 +671,21 @@ impl App {
         self.log_section(ui, &view);
 
         ui.add_space(24.0);
-        ui.label(RichText::new("Install a Raito ROM release").size(20.0));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("Install a Raito ROM release")).size(20.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .button(tr("First install guide"))
+                    .on_hover_text(tr("For a phone that comes from stock or another ROM and has no custom recovery yet."))
+                    .clicked()
+                {
+                    self.guide = Some(Guide::new(&view));
+                }
+            });
+        });
         ui.add_space(2.0);
         ui.label(
-            RichText::new(
-                "One UI 9 for Galaxy S20 FE (SM-G780G, G781B, G7810, G781N), sent over adb sideload.",
-            )
+            RichText::new(tr("One UI 9 for Galaxy S20 FE (SM-G780G, G781B, G7810, G781N), sent over adb sideload."))
             .color(c.muted),
         );
         ui.add_space(10.0);
@@ -620,11 +701,9 @@ impl App {
                 ui.set_width(ui.available_width());
                 match &self.zip {
                     None => {
-                        ui.label(RichText::new("Drop the release zip here").size(17.0));
+                        ui.label(RichText::new(tr("Drop the release zip here")).size(17.0));
                         ui.label(
-                            RichText::new(
-                                "S20FE-OneUI9-<date>.zip, with its .sha256 file in the same folder.",
-                            )
+                            RichText::new(tr("S20FE-OneUI9-<date>.zip, with its .sha256 file in the same folder."))
                             .color(c.muted),
                         );
                     }
@@ -632,18 +711,18 @@ impl App {
                         ui.label(RichText::new(installer::file_name(&zip.path)).size(17.0));
                         let folder = zip.path.parent().unwrap_or(Path::new("")).display();
                         ui.label(
-                            RichText::new(format!("{}  in  {folder}", human_bytes(zip.size)))
+                            RichText::new(format!("{}, {folder}", human_bytes(zip.size)))
                                 .color(c.muted),
                         );
                         ui.add_space(4.0);
                         if zip.has_checksum {
-                            ui.label(RichText::new("Checksum file found").color(c.ok));
+                            ui.label(RichText::new(tr("Checksum file found")).color(c.ok));
                         } else {
                             ui.label(
-                                RichText::new(format!(
+                                RichText::new(tr(&format!(
                                     "{} is missing. Download it from the same release and put it next to the zip.",
                                     installer::file_name(&checksum::sha_file_for(&zip.path))
-                                ))
+                                )))
                                 .color(c.error),
                             );
                         }
@@ -655,7 +734,7 @@ impl App {
                 } else {
                     "Choose zip"
                 };
-                if ui.button(label).clicked() {
+                if ui.button(tr(label)).clicked() {
                     self.pick_zip(frame);
                 }
             });
@@ -673,14 +752,14 @@ impl App {
         ] {
             ui.horizontal_wrapped(|ui| {
                 dot(ui, color);
-                ui.label(RichText::new(text).color(color));
+                ui.label(RichText::new(tr(text)).color(color));
             });
         }
 
         ui.add_space(20.0);
         let ready = self.zip.as_ref().is_some_and(|z| z.has_checksum);
         ui.add_enabled_ui(ready, |ui| {
-            if primary_button(ui, "Check the zip and the phone").clicked()
+            if primary_button(ui, &tr("Check the zip and the phone")).clicked()
                 && let Some(zip) = &self.zip
             {
                 self.watcher.pause(true);
@@ -694,8 +773,109 @@ impl App {
         });
         ui.add_space(4.0);
         ui.label(
-            RichText::new("You are asked once more before the phone restarts.").color(c.muted),
+            RichText::new(tr("You are asked once more before the phone restarts.")).color(c.muted),
         );
+    }
+
+    // ---- İlk kurulum rehberi ----------------------------------------------------------------
+
+    fn guide_screen(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
+        let c = Palette::of(ui);
+        let Some(guide) = &mut self.guide else {
+            return;
+        };
+        let mut back = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("First install")).size(24.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                back = ui.button(tr("Back to start")).clicked();
+            });
+        });
+        ui.label(
+            RichText::new(tr("From stock One UI or another ROM. You run Odin yourself; this app writes nothing to the phone here."))
+            .color(c.muted),
+        );
+        ui.add_space(12.0);
+        let busy = guide.running();
+        ui.horizontal(|ui| {
+            ui.label(tr("Model"));
+            for model in guide::MODELS {
+                let chosen = guide.model == Some(model);
+                if ui
+                    .add_enabled(!busy, egui::Button::selectable(chosen, model))
+                    .clicked()
+                    && !chosen
+                {
+                    guide.model = Some(model);
+                    guide.job = None;
+                }
+            }
+        });
+        let Some(model) = guide.model else {
+            ui.add_space(8.0);
+            ui.label(tr("Choose the model on the phone's label or in Settings > About phone. A file of another model can stop the phone from starting."));
+            if back {
+                self.guide = None;
+            }
+            return;
+        };
+        ui.add_space(12.0);
+        let state = guide.state();
+        let files = match &state {
+            Some(GuideState::Done(Ok((files, _)))) => Some(files),
+            _ => None,
+        };
+        for (i, (title, text)) in guide::steps(model, files).iter().enumerate() {
+            ui.horizontal_top(|ui| {
+                step_marker(ui, i as u8 + 1, StepState::Pending);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new(tr(title)).size(16.0));
+                    ui.label(RichText::new(tr(text)).color(c.muted));
+                });
+            });
+            ui.add_space(8.0);
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                if primary_button(ui, &tr("Download the two files")).clicked()
+                    && let Some(dir) = rfd::FileDialog::new()
+                        .set_title(tr("Folder for the recovery files"))
+                        .set_directory(&self.opts.here)
+                        .set_parent(frame)
+                        .pick_folder()
+                {
+                    guide.download(model, dir, ui.ctx());
+                }
+            });
+            if ui.button(tr("Open the recovery's release page")).clicked() {
+                open(github::releases_page(github::RECOVERY_REPO));
+            }
+        });
+        match state {
+            Some(GuideState::Running(text, f)) => {
+                ui.label(RichText::new(tr(&text)).color(c.muted));
+                ui.add(egui::ProgressBar::new(f).desired_height(6.0).fill(c.accent));
+            }
+            Some(GuideState::Done(Ok((files, dir)))) => {
+                ui.label(
+                    RichText::new(tr("Downloaded, and the SHA-256 of both files is right."))
+                        .color(c.ok),
+                );
+                ui.label(format!("AP: {}", files.recovery.name));
+                ui.label(format!("USERDATA: {}", files.vbmeta.name));
+                if ui.button(tr("Open the folder")).clicked() {
+                    open_folder(&dir);
+                }
+            }
+            Some(GuideState::Done(Err(e))) => {
+                ui.label(RichText::new(tr(&e)).color(c.error));
+            }
+            None => {}
+        }
+        if back {
+            self.guide = None;
+        }
     }
 
     // ---- Kurulum ekranı ----------------------------------------------------------------------
@@ -719,36 +899,38 @@ impl App {
                     ui.horizontal(|ui| {
                         // Riskli soruda öne çıkan düğme vazgeçmektir.
                         if *risky {
-                            if primary_button(ui, "Stop here").clicked() {
+                            if primary_button(ui, &tr("Stop here")).clicked() {
                                 answer = Some(None);
                             }
-                            if outline_button(ui, "Continue anyway", c.error).clicked() {
+                            if outline_button(ui, &tr("Continue anyway"), c.error).clicked() {
                                 answer = Some(Some(String::new()));
                             }
                         } else {
-                            if primary_button(ui, "Continue").clicked() {
+                            if primary_button(ui, &tr("Continue")).clicked() {
                                 answer = Some(Some(String::new()));
                             }
-                            if ui.button("Cancel").clicked() {
+                            if ui.button(tr("Cancel")).clicked() {
                                 answer = Some(None);
                             }
                         }
                     });
                 }
                 Question::Retry { what } => {
-                    ui.label(RichText::new(format!("{what}, then look again.")).size(16.0));
+                    ui.label(
+                        RichText::new(tr("{}, then look again.").replace("{}", what)).size(16.0),
+                    );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if primary_button(ui, "Look again").clicked() {
+                        if primary_button(ui, &tr("Look again")).clicked() {
                             answer = Some(Some(String::new()));
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
                 }
                 Question::Choose { what, options } => {
-                    ui.label(RichText::new(format!("Choose {what}.")).size(16.0));
+                    ui.label(RichText::new(tr("Choose {}.").replace("{}", what)).size(16.0));
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         for (value, label) in options {
@@ -756,7 +938,7 @@ impl App {
                                 answer = Some(Some(value.clone()));
                             }
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(tr("Cancel")).clicked() {
                             answer = Some(None);
                         }
                     });
@@ -771,24 +953,22 @@ impl App {
         if let Some(result) = &run.result {
             match result {
                 Ok(()) => {
-                    ui.label(RichText::new("The release was sent").size(18.0).color(c.ok));
-                    ui.label(
-                        "Check on the phone that the install ended without errors, then restart into the system \
-                         (Reboot > System). The first start can take several minutes: do not turn the phone off while the \
-                         Samsung logo is shown.",
-                    );
+                    let (title, text, sure) = run.ending();
+                    let color = if sure { c.ok } else { c.warn };
+                    ui.label(RichText::new(title).size(18.0).color(color));
+                    ui.label(text);
                 }
                 Err(message) => {
-                    ui.label(RichText::new("Not installed").size(18.0).color(c.error));
+                    ui.label(RichText::new(tr("Not installed")).size(18.0).color(c.error));
                     ui.label(message);
                 }
             }
             ui.add_space(10.0);
             let mut again = false;
             ui.horizontal(|ui| {
-                again = primary_button(ui, "Back to start").clicked();
+                again = primary_button(ui, &tr("Back to start")).clicked();
                 if let Some(dir) = run.log_path.as_deref().and_then(Path::parent)
-                    && ui.button("Open log folder").clicked()
+                    && ui.button(tr("Open log folder")).clicked()
                 {
                     open_folder(dir);
                 }
@@ -808,10 +988,10 @@ impl App {
                 .get(usize::from(run.step.saturating_sub(1)))
                 .copied()
                 .unwrap_or_default();
-            ui.label(RichText::new(title).size(16.0));
+            ui.label(RichText::new(tr(title)).size(16.0));
             if run.phone_busy() {
                 ui.label(
-                    RichText::new("Keep the cable connected and leave this window open.")
+                    RichText::new(tr("Keep the cable connected and leave this window open."))
                         .color(c.warn),
                 );
             }
@@ -845,8 +1025,8 @@ impl App {
             ]) {
                 // Sütunlar metni iki yana yaslar; uzun bir ROM adı harf harf açılmasın.
                 col.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.label(RichText::new(label).size(12.0).color(c.muted));
-                    ui.label(RichText::new(run.fact(fact)).size(15.0));
+                    ui.label(RichText::new(tr(label)).size(12.0).color(c.muted));
+                    ui.label(RichText::new(tr(run.fact(fact))).size(15.0));
                 });
             }
         });
@@ -858,9 +1038,9 @@ impl App {
         }
 
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Log").size(12.0).color(c.muted));
+            ui.label(RichText::new(tr("Log")).size(12.0).color(c.muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.small_button("Copy the log").clicked() {
+                if ui.small_button(tr("Copy the log")).clicked() {
                     ui.ctx().copy_text(run.log_text());
                 }
             });
@@ -915,7 +1095,7 @@ impl App {
                     StepState::Failed => c.error,
                     _ => c.text,
                 };
-                ui.add(egui::Label::new(RichText::new(*title).color(color)).wrap());
+                ui.add(egui::Label::new(RichText::new(tr(title)).color(color)).wrap());
             });
             ui.add_space(8.0);
         }
@@ -943,10 +1123,20 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(18, 22)),
             )
             .show(ui, |ui| {
-                ui.label(RichText::new("Raito Kernel Uploader").size(16.0));
+                ui.label(RichText::new(tr("Raito Kernel Uploader")).size(16.0));
                 ui.label(
-                    RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).color(c.muted),
+                    RichText::new(tr(concat!("Version ", env!("CARGO_PKG_VERSION"))))
+                        .color(c.muted),
                 );
+                let newer = self.newer.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if let Some(release) = newer {
+                    ui.add_space(6.0);
+                    let text = format!("{} is available", release.tag);
+                    ui.label(RichText::new(tr(&text)).color(c.warn));
+                    if ui.button(tr("Open the download page")).clicked() {
+                        open(&release.page);
+                    }
+                }
                 ui.add_space(22.0);
                 self.steps(ui);
             });
@@ -978,7 +1168,13 @@ impl eframe::App for App {
                 } else {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
-                        .show(ui, |ui| self.start_screen(ui, frame));
+                        .show(ui, |ui| {
+                            if self.guide.is_some() {
+                                self.guide_screen(ui, frame);
+                            } else {
+                                self.start_screen(ui, frame);
+                            }
+                        });
                 }
             });
 
@@ -1057,15 +1253,15 @@ fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
             let waiting = |ui: &mut egui::Ui, text: &str| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(16.0).color(c.accent));
-                    ui.label(RichText::new(text).size(16.0));
+                    ui.label(RichText::new(tr(text)).size(16.0));
                 });
             };
             match view {
                 PhoneView::Preparing(text) => waiting(ui, text),
                 PhoneView::Reading => waiting(ui, "Reading the phone..."),
                 PhoneView::AdbProblem(e) => {
-                    ui.label(RichText::new("adb is not available").size(16.0).color(c.error));
-                    ui.label(e);
+                    ui.label(RichText::new(tr("adb is not available")).size(16.0).color(c.error));
+                    ui.label(tr(e));
                 }
                 PhoneView::Waiting(usb) => {
                     waiting(ui, "Waiting for the phone");
@@ -1075,39 +1271,39 @@ fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
                         "2. Settings > Developer options: turn on USB debugging.",
                         "3. Connect the cable and tap Allow on the phone. A phone in its recovery is found too.",
                     ] {
-                        ui.label(RichText::new(step).color(c.muted));
+                        ui.label(RichText::new(tr(step)).color(c.muted));
                     }
                     if let Some(usb) = usb {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(usb).color(c.warn));
+                        ui.label(RichText::new(tr(usb)).color(c.warn));
                     }
                 }
                 PhoneView::Unauthorized => {
                     waiting(ui, "Allow this computer on the phone");
-                    ui.label("Unlock the phone and tap Allow on 'Allow USB debugging?'. Tick 'Always allow from this computer'.");
+                    ui.label(tr("Unlock the phone and tap Allow on 'Allow USB debugging?'. Tick 'Always allow from this computer'."));
                 }
                 PhoneView::Offline => {
                     waiting(ui, "The phone does not answer");
-                    ui.label(RichText::new("Unlock it. If this stays, unplug the cable and plug it in again.").color(c.muted));
+                    ui.label(RichText::new(tr("Unlock it. If this stays, unplug the cable and plug it in again.")).color(c.muted));
                 }
                 PhoneView::NoPermission => {
-                    ui.label(RichText::new("This user may not open the phone").size(16.0).color(c.warn));
-                    ui.label("Install the udev rule for Android phones (see the README), then reconnect.");
+                    ui.label(RichText::new(tr("This user may not open the phone")).size(16.0).color(c.warn));
+                    ui.label(tr("Install the udev rule for Android phones (see the README), then reconnect."));
                 }
                 PhoneView::Several(n) => {
-                    ui.label(RichText::new(format!("{n} Android devices are connected")).size(16.0).color(c.warn));
-                    ui.label("Unplug the others and close emulators, so only the S20 FE is connected.");
+                    ui.label(RichText::new(tr(&format!("{n} Android devices are connected"))).size(16.0).color(c.warn));
+                    ui.label(tr("Unplug the others and close emulators, so only the S20 FE is connected."));
                 }
                 PhoneView::Sideload => {
-                    ui.label(RichText::new("The phone is on the sideload screen").size(16.0));
-                    ui.label(RichText::new("It waits for a zip. Choose the release below and install it; nothing else can be read in this mode.").color(c.muted));
+                    ui.label(RichText::new(tr("The phone is on the sideload screen")).size(16.0));
+                    ui.label(RichText::new(tr("It waits for a zip. Choose the release below and install it; nothing else can be read in this mode.")).color(c.muted));
                 }
                 PhoneView::Recovery { snapshot, findings } => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("The phone is in {}", recovery::kind_name(snapshot))).size(16.0));
+                        ui.label(RichText::new(tr(&format!("The phone is in {}", recovery::kind_name(snapshot)))).size(16.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            refresh = ui.button("Read again").clicked();
-                            if ui.button("Copy").clicked() {
+                            refresh = ui.button(tr("Read again")).clicked();
+                            if ui.button(tr("Copy")).clicked() {
                                 ui.ctx().copy_text(view_text(view));
                             }
                         });
@@ -1115,22 +1311,22 @@ fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
                     ui.add_space(6.0);
                     egui::Grid::new("recovery").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
                         for (k, v) in recovery::summary(snapshot) {
-                            ui.label(RichText::new(k).color(c.muted));
-                            ui.label(v);
+                            ui.label(RichText::new(tr(k)).color(c.muted));
+                            ui.label(tr(&v));
                             ui.end_row();
                         }
                     });
                     ui.add_space(10.0);
                     findings_list(ui, findings, border);
                     ui.add_space(6.0);
-                    ui.label(RichText::new("Start the phone in Android to see what is installed and its full health check.").color(c.muted));
+                    ui.label(RichText::new(tr("Start the phone in Android to see what is installed and its full health check.")).color(c.muted));
                 }
                 PhoneView::Android { snapshot, findings } => {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Galaxy S20 FE").size(18.0));
+                        ui.label(RichText::new(tr("Galaxy S20 FE")).size(18.0));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            refresh = ui.button("Read again").clicked();
-                            if ui.button("Copy").clicked() {
+                            refresh = ui.button(tr("Read again")).clicked();
+                            if ui.button(tr("Copy")).clicked() {
                                 ui.ctx().copy_text(view_text(view));
                             }
                         });
@@ -1138,8 +1334,8 @@ fn phone_card(ui: &mut egui::Ui, view: &PhoneView) -> bool {
                     ui.add_space(6.0);
                     egui::Grid::new("phone").num_columns(2).spacing([18.0, 4.0]).show(ui, |ui| {
                         for (k, v) in device::summary(snapshot) {
-                            ui.label(RichText::new(k).color(c.muted));
-                            ui.label(v);
+                            ui.label(RichText::new(tr(k)).color(c.muted));
+                            ui.label(tr(&v));
                             ui.end_row();
                         }
                     });
@@ -1158,7 +1354,7 @@ fn findings_list(ui: &mut egui::Ui, findings: &[device::Finding], border: Color3
         0 => (c.ok, "Health check: looks healthy".to_string()),
         n => (border, format!("Health check: {n} problem(s) found")),
     };
-    ui.label(RichText::new(text).size(16.0).color(color));
+    ui.label(RichText::new(tr(&text)).size(16.0).color(color));
     for f in findings {
         let color = match f.level {
             Level::Error => c.error,
@@ -1168,14 +1364,16 @@ fn findings_list(ui: &mut egui::Ui, findings: &[device::Finding], border: Color3
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             dot(ui, color);
-            ui.label(RichText::new(&f.title).strong().color(color));
+            ui.label(RichText::new(tr(&f.title)).strong().color(color));
         });
         ui.indent(f.title.as_str(), |ui| {
-            ui.label(RichText::new(&f.detail).color(if f.level == Level::Info {
-                c.muted
-            } else {
-                c.text
-            }));
+            ui.label(
+                RichText::new(tr(&f.detail)).color(if f.level == Level::Info {
+                    c.muted
+                } else {
+                    c.text
+                }),
+            );
         });
     }
 }
@@ -1210,22 +1408,23 @@ fn plan_card(ui: &mut egui::Ui, plan: &Plan) {
                     ("Stock firmware", firmware),
                     ("Format Data", (format.0, format.1.to_string())),
                 ] {
-                    ui.label(RichText::new(label).color(c.muted));
-                    ui.label(RichText::new(value).size(15.0).color(color));
+                    ui.label(RichText::new(tr(label)).color(c.muted));
+                    ui.label(RichText::new(tr(&value)).size(15.0).color(color));
                     ui.end_row();
                 }
             });
             ui.add_space(4.0);
             for reason in &plan.reasons {
-                ui.label(reason);
+                ui.label(tr(reason));
             }
             // Uzun modül listesi günlüğü ekrandan itmesin; notların tamamı günlükte de var.
             if !plan.notes.is_empty() {
-                egui::CollapsingHeader::new(format!("Notes ({})", plan.notes.len()))
+                egui::CollapsingHeader::new(tr(&format!("Notes ({})", plan.notes.len())))
+                    .id_salt("notes")
                     .default_open(plan.notes.len() == 1)
                     .show(ui, |ui| {
                         for note in &plan.notes {
-                            ui.label(RichText::new(note).color(c.muted));
+                            ui.label(RichText::new(tr(note)).color(c.muted));
                         }
                     });
             }
@@ -1316,6 +1515,88 @@ fn outline_button(ui: &mut egui::Ui, text: &str, color: Color32) -> egui::Respon
 }
 
 #[derive(Clone)]
+enum GuideState {
+    Running(String, f32),
+    /// (dosyalar, klasör) ya da hata.
+    Done(Result<(Files, PathBuf), String>),
+}
+
+/// İlk kurulum rehberi: seçilen model ve dosyalarını indirme işi.
+struct Guide {
+    model: Option<&'static str>,
+    job: Option<Arc<Mutex<GuideState>>>,
+}
+
+impl Guide {
+    /// Bağlı telefonun modeli okunduysa seçili gelir.
+    fn new(view: &PhoneView) -> Self {
+        let bootloader = match view {
+            PhoneView::Android { snapshot, .. } => snapshot.prop("ro.boot.bootloader"),
+            PhoneView::Recovery { snapshot, .. } => snapshot.prop("ro.boot.bootloader"),
+            _ => "",
+        };
+        Guide {
+            model: installer::model_from_bootloader(bootloader),
+            job: None,
+        }
+    }
+
+    fn state(&self) -> Option<GuideState> {
+        let job = self.job.as_ref()?;
+        Some(job.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn running(&self) -> bool {
+        matches!(self.state(), Some(GuideState::Running(..)))
+    }
+
+    fn download(&mut self, model: &'static str, dir: PathBuf, ctx: &egui::Context) {
+        let state = Arc::new(Mutex::new(GuideState::Running(
+            "Asking GitHub for the files".into(),
+            0.0,
+        )));
+        self.job = Some(state.clone());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let set = |s: GuideState| {
+                *state.lock().unwrap_or_else(|e| e.into_inner()) = s;
+                ctx.request_repaint();
+            };
+            let get = || {
+                let release =
+                    github::latest(github::RECOVERY_REPO, std::time::Duration::from_secs(20))
+                        .map_err(|e| {
+                            format!("Could not ask GitHub for the recovery release: {e}")
+                        })?;
+                let files = guide::files_for(model, &release)?;
+                for asset in [&files.vbmeta, &files.recovery] {
+                    github::fetch(asset, &dir, &mut |t, f| {
+                        set(GuideState::Running(t.to_string(), f));
+                    })?;
+                }
+                Ok((files, dir.clone()))
+            };
+            let result = get();
+            set(GuideState::Done(result));
+        });
+    }
+
+    fn text(&self) -> String {
+        let model = self.model.unwrap_or("SM-G780G");
+        let files = match self.state() {
+            Some(GuideState::Done(Ok((files, _)))) => Some(files),
+            _ => None,
+        };
+        guide::steps(model, files.as_ref())
+            .iter()
+            .enumerate()
+            .map(|(i, (title, text))| format!("{}. {}\n{}", i + 1, tr(title), tr(text)))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+#[derive(Clone)]
 enum LogState {
     Running(String, Option<f32>),
     /// (dosya, kullanıcıya not) ya da hata.
@@ -1403,6 +1684,11 @@ fn show_file(path: &Path) {
 }
 
 fn open_folder(dir: &Path) {
+    open(dir);
+}
+
+/// Klasörü ya da web adresini sistemin kendi uygulamasıyla açar.
+fn open(target: impl AsRef<std::ffi::OsStr>) {
     let program = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -1410,7 +1696,7 @@ fn open_folder(dir: &Path) {
     } else {
         "xdg-open"
     };
-    let _ = std::process::Command::new(program).arg(dir).spawn();
+    let _ = std::process::Command::new(program).arg(target).spawn();
 }
 
 // ---------------------------------------------------------------------------------------------

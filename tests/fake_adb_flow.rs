@@ -54,7 +54,37 @@ impl Fixture {
         let f = Fixture { dir, zip, adb };
         f.set_recovery(2026, 9, "used");
         f.write_zip(Some((2026, 9)));
+        f.set_outcome("script ended with 0", "script succeeded: result was [ ]");
+        fs::write(
+            f.dir.join("booted_probe"),
+            "ro.unica.version=3.2.1-2026.12.24\nro.unica.device=r8q\nro.raito.thermal_profiles=1\nro.build.version.release=17\n",
+        )
+        .unwrap();
         f
+    }
+
+    /// Kurulumdan sonra recovery'de okunan kayıt: Skyward'ın zaman çizelgesi ya da OrangeFox'un günlüğü.
+    fn set_outcome(&self, outcome: &str, script: &str) {
+        let kind = fs::read_to_string(self.dir.join("recovery_kind")).unwrap();
+        let size = fs::metadata(&self.zip).unwrap().len();
+        let text = if kind == "skyward" {
+            let mark = if outcome.ends_with(" 0") {
+                ""
+            } else {
+                "unfinished"
+            };
+            format!(
+                "==timeline\n{{\n  \"started_unix_ms\": 1766500000000,\n  \"package_bytes\": {size},\n  \"outcome\": \"{outcome}\",\n\n==mark\n{mark}\n==script\n{script}\n==log\n"
+            )
+        } else {
+            format!("==timeline\n\n==mark\n==script\n==log\n{script}\n")
+        };
+        fs::write(self.dir.join("outcome"), text).unwrap();
+        fs::write(
+            self.dir.join("outcome_before"),
+            "==timeline\n\n==mark\n==script\n==log\n",
+        )
+        .unwrap();
     }
 
     /// Zip'i yeniden yazar ve .sha256'sını günceller. `None`: boot.img'siz zip.
@@ -109,9 +139,11 @@ impl Fixture {
     /// `answers`: sorulara sırayla yazılacak satırlar. Boşsa stdin hemen biter (cevap yok).
     fn run_with_answers(&self, extra: &[&str], answers: &str) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
+            .args(["--lang", "en"])
             .arg("--adb")
             .arg(&self.adb)
             .arg("--no-color")
+            .arg("--no-update-check")
             .arg("--zip")
             .arg(&self.zip)
             .args(extra)
@@ -184,7 +216,7 @@ fn android_to_skyward_happy_path() {
         text.contains("Skyward now shows its sideload page"),
         "{text}"
     );
-    assert!(text.contains("==> Done."), "{text}");
+    assert!(text.contains("==> Done. The recovery installed"), "{text}");
 
     // install.ps1 ile aynı komut sırası (adb devices / version / dumpsys ekler hariç).
     let log: Vec<String> = f
@@ -221,7 +253,102 @@ fn android_to_skyward_happy_path() {
             .any(|l| l.starts_with("shell if [ -x /system/bin/skyward ]"))
     );
     assert!(log.contains(&"shell twrp sideload; echo rc=$?".to_string()));
-    assert_eq!(log.last().unwrap(), &format!("sideload {zip}"));
+    // Sonuç gönderimden önce de okunur, sonra telefon Android'e başlatılır ve açılan ROM yazılır.
+    let sent = log
+        .iter()
+        .position(|l| *l == format!("sideload {zip}"))
+        .unwrap();
+    let reads: Vec<usize> = (0..log.len())
+        .filter(|i| log[*i].starts_with("shell echo ==timeline"))
+        .collect();
+    assert!(reads.iter().any(|i| *i < sideload), "{log:?}");
+    assert!(reads.iter().any(|i| *i > sent), "{log:?}");
+    assert!(log[sent..].contains(&"reboot".to_string()), "{log:?}");
+    assert!(
+        text.contains("Android has started: Raito ROM 3.2.1-2026.12.24 is running (before: Raito ROM 3.2.1-2026.12.15)."),
+        "{text}"
+    );
+}
+
+/// Kayıt başarısız diyorsa uygulama da öyle der ve telefonu başlatmaz.
+#[test]
+fn a_failed_install_is_never_called_done() {
+    for (name, code, expected) in [
+        (
+            "e1001",
+            "E1001: Failed to update system image.",
+            "Do not restart into the system",
+        ),
+        (
+            "e3004",
+            "E3004: This package is for \"r8q\" devices.",
+            "the system on the phone is unchanged",
+        ),
+    ] {
+        let f = Fixture::new(name, "device", "G780GXXSFEYC1", "skyward");
+        f.set_outcome("script ended with 7", &format!("script aborted: {code}"));
+        let out = f.run(&[]);
+        let text = stdout(&out);
+        assert_eq!(out.status.code(), Some(1), "{text}");
+        assert!(text.contains(code) && text.contains(expected), "{text}");
+        assert!(!text.contains("==> Done."), "{text}");
+        assert!(!f.log().contains(&"reboot".to_string()), "{:?}", f.log());
+    }
+}
+
+/// Recovery'nin kaydı yoksa ya da eskiyse sonuç uydurulmaz ve telefon başlatılmaz.
+#[test]
+fn an_unreadable_result_is_not_a_success() {
+    for (name, stale) in [("nolog", false), ("stale", true)] {
+        let f = Fixture::new(name, "device", "G780GXXSFEYC1", "skyward");
+        if stale {
+            fs::copy(f.dir.join("outcome"), f.dir.join("outcome_before")).unwrap();
+        } else {
+            fs::write(
+                f.dir.join("outcome"),
+                "==timeline\n\n==mark\n==script\n==log\n",
+            )
+            .unwrap();
+        }
+        let out = f.run(&[]);
+        let text = stdout(&out);
+        assert!(out.status.success(), "{text}");
+        assert!(
+            text.contains("the recovery's result could not be read here"),
+            "{text}"
+        );
+        assert!(!text.contains("==> Done."), "{text}");
+        assert!(!f.log().contains(&"reboot".to_string()), "{:?}", f.log());
+    }
+}
+
+#[test]
+fn a_zip_that_refuses_the_model_stops_before_the_reboot() {
+    let f = Fixture::new("zipmodel", "device", "G781NKSU5HXA1", "skyward");
+    let script = r#"getprop("ro.boot.em.model") == "SM-G780G" || getprop("ro.boot.em.model") == "SM-G781B" || abort("E3004: ...");"#;
+    f.write_zip_with_script(Some((2026, 9)), script);
+    let out = f.run(&[]);
+    assert_stopped(
+        &f,
+        &out,
+        "This release is not for the SM-G781N: the zip accepts only SM-G780G, SM-G781B",
+    );
+    assert!(!rebooted(&f));
+}
+
+/// Temiz kurulumda USB hata ayıklama kapalıdır: telefon başlatılır ama açılışı beklenmez.
+#[test]
+fn a_clean_install_is_not_followed_into_android() {
+    let f = Fixture::new("cleanend", "recovery", "G780GXXSFEYC1", "skyward");
+    f.set_recovery(2026, 9, "empty");
+    let out = f.run(&[]);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("the start cannot be followed from here"),
+        "{text}"
+    );
+    assert_eq!(f.log().last().unwrap(), "reboot");
 }
 
 #[test]
@@ -235,10 +362,11 @@ fn orangefox_leaves_sideload_screen_after_install() {
         "{text}"
     );
     assert!(
-        text.contains("==> Install finished; leaving the sideload screen"),
+        text.contains("==> The transfer is over; leaving the sideload screen"),
         "{text}"
     );
-    assert_eq!(f.log().last().unwrap(), "reboot recovery");
+    assert!(f.log().contains(&"reboot recovery".to_string()));
+    assert!(text.contains("==> Done. The recovery installed"), "{text}");
 }
 
 #[test]
@@ -248,7 +376,7 @@ fn unsupported_model_is_refused() {
     let text = stdout(&out);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        text.contains("ERROR: This phone reports bootloader 'G781UXXU5'. Only SM-G780G and SM-G781B are supported."),
+        text.contains("ERROR: This phone reports bootloader 'G781UXXU5'. Only SM-G780G, SM-G781B, SM-G7810 and SM-G781N are supported."),
         "{text}"
     );
     assert!(!f.log().iter().any(|l| l.starts_with("reboot")));
@@ -516,8 +644,12 @@ fn zip_without_boot_image_is_not_compared() {
 // ---------------------------------------------------------------------------------------------
 
 fn status(f: &Fixture) -> Output {
+    status_in(f, "en")
+}
+
+fn status_in(f: &Fixture, lang: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
-        .args(["status", "--no-color", "--adb"])
+        .args(["status", "--lang", lang, "--no-color", "--adb"])
         .arg(&f.adb)
         .env("FAKE_ADB_DIR", &f.dir)
         .stdin(Stdio::null())
@@ -587,6 +719,17 @@ fn status_reads_the_recovery_too() {
                 || l.starts_with("shell echo ==rprops")),
         "{log:?}"
     );
+
+    // Aynı sonuç başka dilde: değerler alt alta, bulgular çevrilmiş, İngilizce kalan yok.
+    let turkish = stdout(&status_in(&f, "tr"));
+    for want in [
+        "    Telefon           SM-G780G",
+        "    /metadata         bağlı değil (Skyward gerektiğinde bağlar)",
+        "    Veriler           kilitli (şifreli)",
+        "[PROBLEM] Bu yeniden başlatmadan önce telefon dondu",
+    ] {
+        assert!(turkish.contains(want), "{want}\n{turkish}");
+    }
 }
 
 #[test]
@@ -603,7 +746,7 @@ fn status_cannot_read_the_sideload_screen() {
 
 fn save_log(f: &Fixture, extra: &[&str]) -> (Output, Option<PathBuf>) {
     let out = Command::new(env!("CARGO_BIN_EXE_raito-kernel-uploader"))
-        .args(["log", "--no-color", "--adb"])
+        .args(["log", "--lang", "en", "--no-color", "--adb"])
         .arg(&f.adb)
         .args(extra)
         .env("FAKE_ADB_DIR", &f.dir)

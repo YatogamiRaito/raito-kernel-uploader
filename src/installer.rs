@@ -7,12 +7,13 @@
 use crate::adb::Adb;
 use crate::checksum;
 use crate::error::{AppError, Result, fail};
+use crate::outcome::{self, Outcome, Trace};
 use crate::platform::Platform;
 use crate::requirements::{
     self, Answer, Firmware, FormatData, InstalledRom, PhoneFacts, Plan, ReleaseInfo,
 };
 use crate::tools;
-use crate::ui::{Fact, Throttle, Ui, human_bytes};
+use crate::ui::{End, Fact, Throttle, Ui, human_bytes};
 use crate::usb;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -245,6 +246,14 @@ impl<'a> Installer<'a> {
         ui.say(&format!("Phone state: {state}"));
         let (model, bootloader) = self.check_model(&adb, &state)?;
         ui.fact(Fact::Phone, &model);
+        // Ek: zip bu modeli reddediyorsa (E3004) dakikalar süren aktarımdan sonra değil, burada dur.
+        if let Some(models) = requirements::refused_model(&model, &release) {
+            return fail(format!(
+                "This release is not for the {model}: the zip accepts only {} and would stop with E3004 in the recovery. \
+                 Nothing was sent to the phone. Download a release that supports the {model}.",
+                models.join(", ")
+            ));
+        }
         // Ek: stok firmware gerekli mi ve kurulu ROM ne? İkisi de telefon yeniden başlatılmadan önce bilinir;
         // /data ve kernel seviyesi recovery'de okunur ve son karar sideload'dan hemen önce verilir.
         let firmware = requirements::check_firmware(bootloader.as_deref(), &release);
@@ -285,13 +294,136 @@ impl<'a> Installer<'a> {
         self.step(5);
         let (state, rec_kind) = self.enter_recovery(&adb, state, &mut facts)?;
         // Ek: telefona bir şey gönderilmeden önceki son karar.
-        self.confirm_plan(&facts, &release, firmware, &model)?;
+        let plan = self.confirm_plan(&facts, &release, firmware, &model)?;
+        // Ek: eski bir kurulumun izi bu kurulumun sonucu sanılmasın.
+        let before = is(&state, "recovery").then(|| self.read_trace(&adb));
         let state = self.enter_sideload(&adb, state, rec_kind)?;
         debug_assert!(is(&state, "sideload"));
 
         // ---- [6/6] Gönderim ------------------------------------------------------------------
         self.step(6);
         self.send(&adb, &zip, zip_bytes, rec_kind)?;
+        self.finish(&adb, zip_bytes, before.as_ref(), &plan, &facts)
+    }
+
+    fn read_trace(&self, adb: &Adb) -> Trace {
+        outcome::parse(&adb.lines(&["shell", outcome::OUTCOME_PROBE]))
+    }
+
+    /// Ek: recovery'nin kaydından sonucu okur; kurulduysa ve kullanıcı isterse telefonu başlatıp açılışı izler.
+    fn finish(
+        &self,
+        adb: &Adb,
+        zip_bytes: u64,
+        before: Option<&Trace>,
+        plan: &Plan,
+        facts: &PhoneFacts,
+    ) -> Result<()> {
+        let ui = self.ui;
+        ui.say("Reading the result from the recovery");
+        let deadline = Instant::now() + secs(90);
+        let mut state;
+        let result = loop {
+            state = adb.state();
+            let result = if is(&state, "recovery") {
+                outcome::judge(before, &self.read_trace(adb), zip_bytes)
+            } else {
+                Outcome::Unknown
+            };
+            // Kaydı okunamayan bir recovery'de boşuna beklenmez; telefon geri gelmediyse süre dolana kadar beklenir.
+            let waited = Instant::now() + secs(75) > deadline;
+            if result != Outcome::Unknown
+                || Instant::now() > deadline
+                || (is(&state, "recovery") && waited)
+            {
+                break result;
+            }
+            ui.progress("Waiting for the recovery's result...");
+            sleep(secs(3));
+        };
+        match result {
+            Outcome::Failed(why) if why.starts_with("E3") => fail(format!(
+                "The zip refused this phone: {why} It checks this before it writes anything, so the system on the phone is \
+                 unchanged. Choose Reboot > System in the recovery to use the phone as before."
+            )),
+            Outcome::Failed(why) => fail(format!(
+                "The release was sent, but the recovery did not install it: {why} Do not restart into the system: it may \
+                 be half written. Stay in the recovery and run this app again. If it stops the same way, save a log \
+                 here and open a GitHub issue."
+            )),
+            Outcome::Unknown => {
+                ui.yellow(
+                    "==> The release was sent, but the recovery's result could not be read here.",
+                );
+                ui.plain("    Check on the phone that the install ended without errors (Skyward: the result page; OrangeFox: the end of the install log), then restart into the system (Reboot > System).");
+                self.first_start_notes();
+                ui.end(&End::Sent);
+                Ok(())
+            }
+            Outcome::Installed => {
+                ui.say("Done. The recovery installed the release without errors.");
+                if !ui.confirm_enter(
+                    "The release is installed. The phone will restart into Android now.",
+                ) {
+                    ui.plain("    Restart it yourself when you are ready: Reboot > System in the recovery.");
+                    self.first_start_notes();
+                    ui.end(&End::Installed);
+                    return Ok(());
+                }
+                self.start_android(adb, plan, facts)
+            }
+        }
+    }
+
+    fn first_start_notes(&self) {
+        let ui = self.ui;
+        ui.plain("    The first start can take several minutes. Do not turn the phone off while the Samsung logo is shown.");
+        ui.plain("    If it does not finish, see 'If the first boot does not finish' in the README before doing anything else.");
+    }
+
+    /// Ek: telefonu Android'e başlatır. Güncellemede USB hata ayıklama açık kaldığı için açılış izlenebilir; temiz
+    /// kurulumda ayar silinmiştir, izlenemez.
+    fn start_android(&self, adb: &Adb, plan: &Plan, facts: &PhoneFacts) -> Result<()> {
+        let ui = self.ui;
+        ui.say("Restarting the phone into Android");
+        let _ = adb.text(&["reboot"]);
+        self.first_start_notes();
+        if plan.format != FormatData::NotNeeded {
+            ui.plain("    After Format Data USB debugging is off, so the start cannot be followed from here. Finish the setup on the phone.");
+            ui.end(&End::Installed);
+            return Ok(());
+        }
+        let started = Instant::now();
+        let deadline = started + secs(15 * 60);
+        while Instant::now() < deadline {
+            sleep(secs(5));
+            ui.progress(&format!(
+                "Waiting for Android to start... {} min",
+                started.elapsed().as_secs() / 60
+            ));
+            if !is(&adb.state(), "device")
+                || adb.text(&["shell", "getprop sys.boot_completed"]) != "1"
+            {
+                continue;
+            }
+            let now = requirements::parse_android_probe(
+                &adb.lines(&["shell", requirements::ANDROID_PROBE]),
+            );
+            if facts.rom == InstalledRom::Unknown {
+                ui.say(&format!("Android has started: {} is running.", now.rom));
+            } else {
+                ui.say(&format!(
+                    "Android has started: {} is running (before: {}).",
+                    now.rom, facts.rom
+                ));
+            }
+            ui.end(&End::Running(now.rom.to_string()));
+            return Ok(());
+        }
+        ui.yellow("    Android did not report within 15 minutes that it has started.");
+        ui.plain("    If the phone works, USB debugging is off or this computer is not allowed yet: nothing else is needed.");
+        ui.plain("    If it is still on the Samsung logo, follow 'If the first boot does not finish' in the README.");
+        ui.end(&End::NotSeen);
         Ok(())
     }
 
@@ -470,10 +602,7 @@ impl<'a> Installer<'a> {
             return fail(msg);
         }
         if is(&dev.state, "unauthorized") {
-            ui.yellow(
-                "    The phone has not allowed this computer yet. Unlock it and tap 'Allow' on the",
-            );
-            ui.yellow("    'Allow USB debugging?' prompt (tick 'Always allow from this computer'). Waiting up to 60 seconds...");
+            ui.yellow("    The phone has not allowed this computer yet. Unlock it and tap 'Allow' on the 'Allow USB debugging?' prompt (tick 'Always allow from this computer'). Waiting up to 60 seconds...");
             let deadline = Instant::now() + secs(60);
             loop {
                 sleep(secs(2));
@@ -520,7 +649,7 @@ impl<'a> Installer<'a> {
             let answer = normalize_model_answer(&answer);
             if !["G780G", "G781B", "G7810", "G781N"].contains(&answer.as_str()) {
                 return fail(
-                    "Not confirmed (only G780G, G781B, G7810 and G781N are supported). Go back to the recovery's main screen and run this script again.",
+                    "Not confirmed (only G780G, G781B, G7810 and G781N are supported). Go back to the recovery's main screen and run this app again.",
                 );
             }
             ui.say(&format!("Model confirmed by the user: SM-{answer}"));
@@ -529,7 +658,7 @@ impl<'a> Installer<'a> {
             let bootloader = adb.text(&["shell", "getprop ro.boot.bootloader"]);
             let Some(model) = model_from_bootloader(&bootloader) else {
                 return fail(format!(
-                    "This phone reports bootloader '{bootloader}'. Only SM-G780G and SM-G781B are supported. Do not flash other models."
+                    "This phone reports bootloader '{bootloader}'. Only SM-G780G, SM-G781B, SM-G7810 and SM-G781N are supported. Do not flash other models."
                 ));
             };
             ui.say(&format!("Model OK: {model} ({bootloader})"));
@@ -554,10 +683,7 @@ impl<'a> Installer<'a> {
         match level {
             Some(l) if l < LOW_BATTERY_PERCENT => {
                 self.ui.yellow(&format!(
-                    "    The battery is at {l}%. An install that stops halfway can leave the phone unable to start;"
-                ));
-                self.ui.yellow(&format!(
-                    "    charge it to at least {LOW_BATTERY_PERCENT}% first, or keep it on the charger."
+                    "    The battery is at {l}%. An install that stops halfway can leave the phone unable to start; charge it to at least {LOW_BATTERY_PERCENT}% first, or keep it on the charger."
                 ));
                 if !self.ui.confirm_risky("Continue with a low battery?") {
                     return Err(AppError::Cancelled);
@@ -596,7 +722,7 @@ impl<'a> Installer<'a> {
             );
             if !is(&state, "recovery") {
                 return fail(
-                    "Phone did not come up in recovery. Boot into the recovery (Skyward or OrangeFox) manually and run this script again.",
+                    "Phone did not come up in recovery. Boot into the recovery (Skyward or OrangeFox) manually and run this app again.",
                 );
             }
         }
@@ -645,15 +771,13 @@ impl<'a> Installer<'a> {
                     "    The recovery refused sideload: {}",
                     strip_rc(&twrp_out)
                 ));
-                ui.yellow("    Finish or leave what it is doing on the phone; this script waits for sideload mode.");
+                ui.yellow("    Finish or leave what it is doing on the phone; this app waits for sideload mode.");
             } else if twrp_rc == 127 || twrp_out.to_ascii_lowercase().contains("not found") {
-                ui.yellow("    This recovery has no 'twrp' command (an older Skyward). On the phone open Install > 'Run adb sideload on the computer';");
-                ui.yellow("    this script waits for it.");
+                ui.yellow("    This recovery has no 'twrp' command (an older Skyward). On the phone open Install > 'Run adb sideload on the computer'; this app waits for it.");
             } else if rec_kind == RecoveryKind::Skyward {
                 ui.plain("    Skyward now shows its sideload page. It is waiting for the zip from this PC: do not cancel it.");
             } else if rec_kind == RecoveryKind::OrangeFox {
-                ui.plain("    OrangeFox now shows 'Installing OTA...', 'Running OpenRecoveryScript' and 'Starting ADB sideload feature...'.");
-                ui.plain("    That is normal: it is waiting for the zip from this PC. Do not cancel it and do not reboot the phone.");
+                ui.plain("    OrangeFox now shows 'Installing OTA...', 'Running OpenRecoveryScript' and 'Starting ADB sideload feature...'. That is normal: it is waiting for the zip from this PC. Do not cancel it and do not reboot the phone.");
             } else {
                 ui.plain(
                     "    The phone should now wait for the zip from this PC. Do not cancel it.",
@@ -669,8 +793,7 @@ impl<'a> Installer<'a> {
                     "{} does not see the phone in sideload mode (adb state: '{state}').",
                     self.platform.name()
                 ));
-                ui.yellow("Leave the phone on the sideload screen. Unplug the USB cable and plug it in again; if that does not help,");
-                ui.yellow("turn the USB-C plug around or use another USB port. Waiting up to 3 minutes...");
+                ui.yellow("Leave the phone on the sideload screen. Unplug the USB cable and plug it in again; if that does not help, turn the USB-C plug around or use another USB port. Waiting up to 3 minutes...");
                 usb::show_diagnosis(ui, self.platform, adb);
                 let mut next = Instant::now() + secs(30);
                 state = wait_for_state(
@@ -690,8 +813,8 @@ impl<'a> Installer<'a> {
                 usb::show_diagnosis(ui, self.platform, adb);
                 return fail(
                     "Could not reach sideload mode. Leave the recovery on its sideload screen (Skyward: Install > 'Run adb sideload on the computer'; \
-                     OrangeFox: 'Starting ADB sideload feature...') and run this script again once 'adb devices' lists the phone \
-                     as 'sideload'. If it never does, please copy everything this script printed (including the 'USB:' lines) into a GitHub issue.",
+                     OrangeFox: 'Starting ADB sideload feature...') and run this app again once 'adb devices' lists the phone \
+                     as 'sideload'. If it never does, please copy this app's whole log (including the 'USB:' lines) into a GitHub issue.",
                 );
             }
         }
@@ -741,7 +864,7 @@ impl<'a> Installer<'a> {
         release: &ReleaseInfo,
         firmware: Firmware,
         model: &str,
-    ) -> Result<()> {
+    ) -> Result<Plan> {
         let ui = self.ui;
         let mut plan = requirements::decide(facts, release, firmware.clone(), None);
         if plan.format == FormatData::Ask {
@@ -776,7 +899,8 @@ impl<'a> Installer<'a> {
             };
             plan = requirements::decide(facts, release, firmware, Some(answer));
         }
-        self.show_plan(&plan, facts, model)
+        self.show_plan(&plan, facts, model)?;
+        Ok(plan)
     }
 
     /// Ek: ne gerektiğini gösterir; kullanıcının önce yapması gereken bir şey varsa adımlarıyla durur.
@@ -864,7 +988,7 @@ impl<'a> Installer<'a> {
         if rc != 0 {
             return fail(format!(
                 "The transfer did not finish (adb exit code {rc}). Do not restart into the system. Stay in the recovery, \
-                 check its screen for an error, put it back on its sideload screen and run this script again."
+                 check its screen for an error, put it back on its sideload screen and run this app again."
             ));
         }
         // adb neredeyse hiçbir şey göndermeden de 0 ile bitebilir (ör. recovery sideload modundan çıktıysa).
@@ -872,7 +996,7 @@ impl<'a> Installer<'a> {
             return fail(format!(
                 "The transfer ended after {} seconds, too quickly for a {:.1} GB zip; \
                  it most likely did not go through. Do not restart into the system. Put the recovery back on its sideload \
-                 screen and run this script again.",
+                 screen and run this app again.",
                 send_seconds as u64,
                 zip_bytes as f64 / GIB as f64
             ));
@@ -883,15 +1007,10 @@ impl<'a> Installer<'a> {
         if rec_kind == RecoveryKind::OrangeFox {
             let state = wait_for_state(adb, secs(3), secs(30), |s| !is(s, "sideload"), |_| {});
             if is(&state, "sideload") {
-                ui.say("Install finished; leaving the sideload screen");
+                ui.say("The transfer is over; leaving the sideload screen");
                 let _ = adb.text(&["reboot", "recovery"]);
             }
         }
-
-        ui.say("Done. Check on the phone that the install ended without errors (Skyward: the result page; OrangeFox: the end of");
-        ui.plain("    the install log), then restart into the system (Skyward: Reboot > System; OrangeFox: Reboot > System).");
-        ui.plain("    The first start can take several minutes. Do not turn the phone off while the Samsung logo is shown.");
-        ui.plain("    If it does not finish, see 'If the first boot does not finish' in the README before doing anything else.");
         Ok(())
     }
 }

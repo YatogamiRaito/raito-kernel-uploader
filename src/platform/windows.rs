@@ -16,6 +16,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
     SetupDiGetDeviceInstanceIdW, SetupDiGetDeviceRegistryPropertyW,
 };
+use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Console::{
     AllocConsole, CONSOLE_MODE, ENABLE_VIRTUAL_TERMINAL_PROCESSING, FreeConsole, GetConsoleMode,
@@ -205,8 +206,7 @@ impl Platform for WindowsPlatform {
     fn usb_driver_hint(&self) -> &'static [&'static str] {
         // install.ps1 Show-UsbDiagnosis içindeki metin, birebir.
         &[
-            "    Windows sees the sideload device but has no working driver for it. In Device Manager, update the",
-            "    'SAMSUNG_Android' device with the Google USB Driver (or the generic 'WinUSB Device' / 'ADB Interface').",
+            "    Windows sees the sideload device but has no working driver for it. In Device Manager, update the 'SAMSUNG_Android' device with the Google USB Driver (or the generic 'WinUSB Device' / 'ADB Interface').",
         ]
     }
 
@@ -237,6 +237,15 @@ impl Platform for WindowsPlatform {
             // SAFETY: parametresiz; std, tutamaçları her yazmada yeniden sorar.
             let _ = unsafe { AllocConsole() };
         }
+    }
+
+    /// Windows'un görüntü dili (bölge biçimi değil).
+    fn language(&self) -> Option<String> {
+        let mut buf = [0u16; 85];
+        // SAFETY: arabellek çağrı boyunca yaşar, uzunluğu dilimle aktarılır.
+        let len =
+            unsafe { LCIDToLocaleName(u32::from(GetUserDefaultUILanguage()), Some(&mut buf), 0) };
+        (len > 0).then(|| from_wide(&buf))
     }
 
     fn user_data_dir(&self) -> Option<PathBuf> {

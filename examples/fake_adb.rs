@@ -2,7 +2,8 @@
 //!
 //! Durumunu `FAKE_ADB_DIR` klasöründeki dosyalardan okur ve her çağrıyı oradaki `log` dosyasına yazar:
 //! `state`, `devices`, `bootloader`, `recovery_kind`, `android_probe`, `recovery_probe`, `battery`,
-//! `su`, `status_probe`, `recovery_status`, `getprop`, `date`, `logcat`, `sideload_rc` ve `sideload_ms` (gönderimin süresi; verilirse gerçek adb gibi yüzde yazılır).
+//! `outcome_before` ve `outcome` (gönderimden önce ve sonra okunan kurulum kaydı), `booted_probe` (yeniden başladıktan
+//! sonraki `android_probe`), `su`, `status_probe`, `recovery_status`, `getprop`, `date`, `logcat`, `sideload_rc` ve `sideload_ms` (gönderimin süresi; verilirse gerçek adb gibi yüzde yazılır).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -64,6 +65,12 @@ fn main() -> ExitCode {
             c if c.starts_with("b=/dev/block/") => show("recovery_probe"),
             c if c.starts_with("echo ==props") => show("status_probe"),
             c if c.starts_with("echo ==rprops") => show("recovery_status"),
+            c if c.starts_with("echo ==timeline") => show(if dir.join("sent").is_file() {
+                "outcome"
+            } else {
+                "outcome_before"
+            }),
+            "getprop sys.boot_completed" => println!("1"),
             "getprop" => show("getprop"),
             // `su` dosyası yoksa root verilmemiş telefon gibi davranır.
             c if c.starts_with("su -c") && !dir.join("su").is_file() => {
@@ -75,6 +82,13 @@ fn main() -> ExitCode {
             c if c.starts_with("logcat -d -v threadtime") => show("logcat"),
             _ => {}
         },
+        // Hedefsiz `reboot` Android'e döner.
+        "reboot" if arg(1).is_empty() => {
+            set_state("device");
+            if dir.join("booted_probe").is_file() {
+                fs::copy(dir.join("booted_probe"), dir.join("android_probe")).unwrap();
+            }
+        }
         "reboot" => set_state(arg(1)),
         "bugreport" => {
             // Samsung telefonlar raporu dumpstate-<tarih>.zip adıyla verir; AOSP adı bugreport_name ile seçilir.
@@ -97,6 +111,11 @@ fn main() -> ExitCode {
                     std::thread::sleep(Duration::from_millis(ms / 48));
                 }
                 println!("\rTotal xfer: 1.00x");
+            }
+            fs::write(dir.join("sent"), "").unwrap();
+            // Skyward kurulumdan sonra recovery'ye kendisi döner; OrangeFox sideload ekranında kalabilir.
+            if read("recovery_kind").trim() == "skyward" {
+                set_state("recovery");
             }
             return ExitCode::from(read("sideload_rc").trim().parse::<u8>().unwrap_or(0));
         }

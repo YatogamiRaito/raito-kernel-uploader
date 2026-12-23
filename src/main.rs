@@ -6,8 +6,12 @@ mod checksum;
 mod copy;
 mod device;
 mod error;
+mod github;
 mod gui;
+mod guide;
 mod installer;
+mod lang;
+mod outcome;
 mod platform;
 mod recovery;
 mod report;
@@ -43,6 +47,9 @@ struct Cli {
     command: Option<Command>,
     #[command(flatten)]
     install: InstallArgs,
+    /// Language of the app, e.g. en, tr, de (default: the system's; the log file is always in English)
+    #[arg(long, global = true, value_name = "LANG")]
+    lang: Option<lang::Lang>,
 }
 
 #[derive(Subcommand)]
@@ -55,6 +62,8 @@ enum Command {
     Status(InstallArgs),
     /// Save a log of the connected phone for the developer, with personal data removed (reads only)
     Log(LogArgs),
+    /// First install from stock or another ROM: show the steps for a model and download its checked files
+    Guide(GuideArgs),
     /// Download the latest ROM release (not available yet; see the roadmap)
     DownloadRom,
 }
@@ -84,6 +93,9 @@ struct InstallArgs {
     /// Plain output without colors
     #[arg(long)]
     no_color: bool,
+    /// Do not ask GitHub whether a newer version of this app exists
+    #[arg(long)]
+    no_update_check: bool,
 }
 
 #[derive(Args, Clone, Default)]
@@ -98,12 +110,29 @@ struct LogArgs {
     root: bool,
 }
 
+#[derive(Args, Clone, Default)]
+struct GuideArgs {
+    /// The phone's model: SM-G780G, SM-G781B, SM-G7810 or SM-G781N
+    #[arg(long)]
+    model: String,
+    /// Also download the model's recovery and vbmeta files here and check them
+    #[arg(long, value_name = "FOLDER")]
+    download: Option<PathBuf>,
+}
+
 /// Konsolda ne yapılacak.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Mode {
+    Guide {
+        model: String,
+        download: Option<PathBuf>,
+    },
     Install,
     Status,
-    Log { full: bool, root: bool },
+    Log {
+        full: bool,
+        root: bool,
+    },
 }
 
 /// install.ps1 kullanıcılarının alışkanlığı: `-Zip x.zip` / `-zip x.zip` -> `--zip x.zip`.
@@ -202,6 +231,41 @@ fn run_install(ui: &Ui, args: &InstallArgs, here: PathBuf) -> Result<(), AppErro
         adb: args.adb.clone(),
     };
     installer::Installer::new(ui, platform::current(), here, opts).run()
+}
+
+/// `guide`: ilk kurulumun adımları; istenirse dosyaları indirir ve doğrular. Telefona dokunmaz.
+fn run_guide(ui: &Ui, model: &str, download: Option<&Path>) -> Result<(), AppError> {
+    let model = format!("SM-{}", installer::normalize_model_answer(model));
+    if !guide::MODELS.contains(&model.as_str()) {
+        return Err(AppError::Fail(format!(
+            "{model} is not supported. Raito ROM is only for the SM-G780G, SM-G781B, SM-G7810 and SM-G781N."
+        )));
+    }
+    let mut files = None;
+    if let Some(dir) = download {
+        let release = github::latest(github::RECOVERY_REPO, std::time::Duration::from_secs(20))
+            .map_err(|e| {
+                AppError::Fail(format!(
+                    "Could not ask GitHub for the recovery release: {e}"
+                ))
+            })?;
+        let found = guide::files_for(&model, &release).map_err(AppError::Fail)?;
+        for asset in [&found.recovery, &found.vbmeta] {
+            let path = github::fetch(asset, dir, &mut |text, f| {
+                ui.progress_at(text, (f * 100.0) as u64, 100)
+            })
+            .map_err(AppError::Fail)?;
+            ui.progress("");
+            ui.say(&format!("Downloaded and checked: {}", path.display()));
+        }
+        files = Some(found);
+    }
+    ui.say(&format!("First install on the {model}"));
+    for (i, (title, text)) in guide::steps(&model, files.as_ref()).iter().enumerate() {
+        ui.plain(&format!("{}. {title}", i + 1));
+        ui.plain(&format!("    {text}"));
+    }
+    Ok(())
 }
 
 /// `status`: bağlı telefonu (Android ya da recovery) okur ve sağlık kontrolünü yazar. Telefonda hiçbir şeyi değiştirmez.
@@ -349,6 +413,7 @@ fn run_gui(platform: &'static dyn Platform, args: &InstallArgs, here: &Path) -> 
         zip: zip.or_else(|| (found.len() == 1).then(|| installer::strip_verbatim(found.remove(0)))),
         adb: args.adb.clone(),
         here: here.to_path_buf(),
+        update_check: !args.no_update_check,
     };
     match gui::run(platform, opts) {
         Ok(()) => Some(ExitCode::SUCCESS),
@@ -372,7 +437,6 @@ fn main() -> ExitCode {
     let cli = Cli::parse_from(powershell_compatible_args());
     let platform = platform::current();
     let here = app_dir();
-
     let mut mode = Mode::Install;
     let (args, download_rom, window) = match cli.command {
         Some(Command::Install(a)) => (a, false, false),
@@ -388,6 +452,13 @@ fn main() -> ExitCode {
             };
             (a.common, false, false)
         }
+        Some(Command::Guide(a)) => {
+            mode = Mode::Guide {
+                model: a.model,
+                download: a.download,
+            };
+            (InstallArgs::default(), false, false)
+        }
         Some(Command::DownloadRom) => (InstallArgs::default(), true, false),
         None => {
             let a = cli.install;
@@ -396,6 +467,14 @@ fn main() -> ExitCode {
             (a, false, window)
         }
     };
+    lang::set(cli.lang.unwrap_or_else(|| {
+        let lang = lang::preferred(platform);
+        if window {
+            lang
+        } else {
+            lang::for_console(lang)
+        }
+    }));
     if window {
         if let Some(code) = run_gui(platform, &args, &here) {
             return code;
@@ -411,6 +490,10 @@ fn main() -> ExitCode {
     let mut ui = Ui::new(Box::new(Console::new(color, args.yes)));
     open_log(&mut ui, platform, &here);
 
+    // Kurulumu bekletmesin: ayrı iş parçacığında sorulur, cevap geldiyse sonda yazılır.
+    let newer = (mode == Mode::Install && !download_rom && !args.no_update_check)
+        .then(|| std::thread::spawn(github::newer_self));
+
     let result = if download_rom {
         use rom::RomSource;
         let source = rom::GithubReleases::default();
@@ -424,6 +507,8 @@ fn main() -> ExitCode {
                 source.releases_page()
             ))),
         }
+    } else if let Mode::Guide { model, download } = &mode {
+        run_guide(&ui, model, download.as_deref())
     } else if mode == Mode::Status {
         run_status(&ui, platform, &args, &here)
     } else if let Mode::Log { full, root } = mode {
@@ -442,6 +527,15 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     };
+
+    if let Some(newer) = newer.filter(|t| t.is_finished())
+        && let Ok(Some(release)) = newer.join()
+    {
+        ui.yellow(&format!(
+            "A newer version of this app is available: {} ({})",
+            release.tag, release.page
+        ));
+    }
 
     // Ek: Windows'ta çift tıkla açıldıysa pencere hemen kapanıp mesaj kaybolmasın.
     if !args.no_pause && platform.launched_in_own_console() && std::io::stdin().is_terminal() {

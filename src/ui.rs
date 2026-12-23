@@ -5,6 +5,7 @@
 //! pencere (gui.rs). Her satır ayrıca renksiz olarak log dosyasına yazılır; böylece kullanıcı bir GitHub
 //! issue'suna çıktının tamamını ekleyebilir.
 
+use crate::lang::tr;
 use crate::requirements::Plan;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, IsTerminal, Write};
@@ -40,6 +41,19 @@ pub enum Fact {
     Battery,
     InstalledRom,
     Recovery,
+}
+
+/// Başarıyla biten kurulumun sonu; pencere sonuç metnini buna göre seçer. Başarısızlık `Err` ile döner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    /// Gönderildi, recovery'nin sonucu okunamadı.
+    Sent,
+    /// Recovery hatasız kurdu.
+    Installed,
+    /// Kuruldu ve Android açıldı: çalışan ROM.
+    Running(String),
+    /// Kuruldu, telefon başlatıldı ama açıldığı buradan görülemedi.
+    NotSeen,
 }
 
 /// Kurulum akışının çıktısını gösteren ve sorularını soran taraf.
@@ -79,6 +93,8 @@ pub trait Frontend: Send + Sync {
 
     /// Kurulumdan önce ne gerektiği belli oldu.
     fn plan(&self, _plan: &Plan) {}
+
+    fn end(&self, _end: &End) {}
 }
 
 /// Terminal çıktısı: renkler, aynı satırı güncelleyen ilerleme ve stdin'den cevap.
@@ -113,6 +129,7 @@ impl Console {
 impl Frontend for Console {
     fn line(&self, text: &str, color: Color) {
         self.end_progress();
+        let text = tr(text);
         if self.color && color != Color::Plain {
             println!("{}{}\x1b[0m", color.ansi(), text);
         } else {
@@ -123,7 +140,7 @@ impl Frontend for Console {
 
     fn step(&self, number: u8, total: u8, title: &str) {
         self.line("", Color::Plain);
-        self.line(&format!("[{number}/{total}] {title}"), Color::Green);
+        self.line(&format!("[{number}/{total}] {}", tr(title)), Color::Green);
     }
 
     /// Aynı satırı günceller. Yalnızca terminalde gösterilir.
@@ -131,7 +148,7 @@ impl Frontend for Console {
         if !io::stdout().is_terminal() {
             return;
         }
-        print!("\r    {text}\x1b[K");
+        print!("\r    {}\x1b[K", tr(text));
         let _ = io::stdout().flush();
         *self
             .progress_shown
@@ -142,7 +159,7 @@ impl Frontend for Console {
     /// Read-Host karşılığı: "<prompt>: " yazar ve bir satır okur. stdin kapalıysa None döner.
     fn read_line(&self, prompt: &str) -> Option<String> {
         self.end_progress();
-        print!("{prompt}: ");
+        print!("{}: ", tr(prompt));
         let _ = io::stdout().flush();
         let mut buf = String::new();
         match io::stdin().lock().read_line(&mut buf) {
@@ -153,13 +170,17 @@ impl Frontend for Console {
 
     fn choose(&self, what: &str, options: &[(&str, &str)]) -> Option<String> {
         let answers: Vec<&str> = options.iter().map(|(answer, _)| *answer).collect();
-        self.read_line(&format!("Type {what} ({})", answers.join(" or ")))
+        self.read_line(&format!(
+            "{} ({})",
+            tr("Type {}").replace("{}", &tr(what)),
+            answers.join(" / ")
+        ))
     }
 
     fn retry(&self, what: &str) -> bool {
-        self.read_line(&format!(
-            "{what}, then press Enter to look again (Ctrl+C cancels)"
-        ))
+        self.read_line(
+            &tr("{}, then press Enter to look again (Ctrl+C cancels)").replace("{}", &tr(what)),
+        )
         .is_some()
     }
 
@@ -170,8 +191,12 @@ impl Frontend for Console {
         if self.assume_yes || !io::stdin().is_terminal() {
             return true;
         }
-        self.read_line(&format!("{what} Press Enter to continue (Ctrl+C cancels)"))
-            .is_some()
+        self.read_line(&format!(
+            "{} {}",
+            tr(what),
+            tr("Press Enter to continue (Ctrl+C cancels)")
+        ))
+        .is_some()
     }
 
     fn interactive(&self) -> bool {
@@ -312,6 +337,10 @@ impl Ui {
 
     pub fn plan(&self, plan: &Plan) {
         self.front.plan(plan);
+    }
+
+    pub fn end(&self, end: &End) {
+        self.front.end(end);
     }
 }
 

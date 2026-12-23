@@ -123,6 +123,8 @@ pub struct ReleaseInfo {
     pub device: Option<String>,
     /// Her model ve bölge için istenen en düşük bootloader sürümü.
     pub min_firmware: Vec<String>,
+    /// updater-script'in kabul ettiği modeller (`SM-G780G`...). Boş: zip model adı vermiyor.
+    pub models: Vec<String>,
 }
 
 impl Default for ReleaseInfo {
@@ -132,6 +134,7 @@ impl Default for ReleaseInfo {
             android: None,
             device: None,
             min_firmware: DEFAULT_MIN_FIRMWARE.map(String::from).to_vec(),
+            models: Vec::new(),
         }
     }
 }
@@ -167,6 +170,30 @@ pub fn parse_min_firmware(script: &str) -> Vec<String> {
         .collect()
 }
 
+/// updater-script'in ilk denetimi: `getprop("ro.boot.em.model") == "SM-G780G" || ... || abort("E3004: ...")`.
+pub fn parse_models(script: &str) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for rest in script.split("getprop(\"ro.boot.em.model\")").skip(1) {
+        let Some(name) = rest
+            .trim_start()
+            .strip_prefix("==")
+            .and_then(|r| r.split('"').nth(1))
+        else {
+            continue;
+        };
+        if name.starts_with("SM-") && !models.iter().any(|m| m == name) {
+            models.push(name.to_string());
+        }
+    }
+    models
+}
+
+/// Zip bu modeli kendisi reddediyorsa (E3004) kabul ettiği modeller. Zip model adı vermiyorsa None: karar zip'in.
+pub fn refused_model<'a>(model: &str, release: &'a ReleaseInfo) -> Option<&'a [String]> {
+    (!release.models.is_empty() && !release.models.iter().any(|m| m.eq_ignore_ascii_case(model)))
+        .then_some(release.models.as_slice())
+}
+
 /// Zip'teki boot.img başlığını, OTA metadata'sını ve updater-script'i okur. Okunamayan alan varsayılanında kalır.
 pub fn read_release_info(zip: &Path) -> ReleaseInfo {
     let mut info = ReleaseInfo::default();
@@ -196,6 +223,7 @@ pub fn read_release_info(zip: &Path) -> ReleaseInfo {
         if !found.is_empty() {
             info.min_firmware = found;
         }
+        info.models = parse_models(&script);
     }
     info
 }
@@ -731,6 +759,27 @@ is_substring("G781BXX", getprop("ro.boot.bootloader")) && verify_no_downgrade(ge
             ["G780GXXU3DVK5", "G781BXXU4GVK6"]
         );
         assert!(parse_min_firmware("ui_print(\"hi\");").is_empty());
+    }
+
+    #[test]
+    fn models_are_read_from_the_zip_script() {
+        let script = r#"getprop("ro.boot.em.model") == "SM-G780G" || getprop("ro.boot.em.model") == "SM-G781B" || abort("E3004: This package is for \"r8q\" devices; this is a \"" + getprop("ro.product.device") + "\".");"#;
+        let release = ReleaseInfo {
+            models: parse_models(script),
+            ..Default::default()
+        };
+        assert_eq!(release.models, ["SM-G780G", "SM-G781B"]);
+        assert_eq!(refused_model("SM-G781B", &release), None);
+        assert_eq!(
+            refused_model("SM-G781N", &release),
+            Some(["SM-G780G".to_string(), "SM-G781B".to_string()].as_slice())
+        );
+        // Model adı vermeyen zip: karar zip'in kendisinde.
+        assert!(
+            parse_models(r#"getprop("ro.product.device") == "r8q" || abort("E3004: ...");"#)
+                .is_empty()
+        );
+        assert_eq!(refused_model("SM-G781N", &ReleaseInfo::default()), None);
     }
 
     #[test]

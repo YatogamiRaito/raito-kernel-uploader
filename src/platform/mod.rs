@@ -75,6 +75,13 @@ pub trait Platform: Sync {
         Ok(())
     }
 
+    /// Arayüz dili için sistemin dil etiketi, ör. "tr-TR".
+    fn language(&self) -> Option<String> {
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
+    }
+
     /// Uygulama klasörü yazılamıyorsa kullanılacak kullanıcıya özel veri klasörü.
     fn user_data_dir(&self) -> Option<PathBuf>;
 }

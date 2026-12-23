@@ -20,11 +20,26 @@ Windows: [Releases](https://github.com/YatogamiRaito/raito-kernel-uploader/relea
 Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:
 
 - `raito-kernel-uploader.exe`'ye çift tıklayın: bir pencere açılır, yanındaki zip'i seçer ya da zip'i pencereye (veya
-  doğrudan exe'nin üzerine) bırakırsınız. **Check the zip and the phone** düğmesine basın; telefon yeniden başlamadan
+  doğrudan exe'nin üzerine) bırakırsınız. **Zip'i ve telefonu denetle** düğmesine basın; telefon yeniden başlamadan
   önce bir kez daha sorulur, veya
 - terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip` (pencere açılmaz, eskisi gibi çalışır)
 
 Penceredeki her yazı sağ tıkla kopyalanır: yazının kendisi, seçili metin ya da sayfanın tamamı.
+
+Uygulama sistemin dilini kullanır; `--lang en` gibi bir seçenekle başka dil verilebilir (İngilizce ve 16 dil). Günlük dosyası,
+geliştirici okuyabilsin diye hep İngilizcedir. Arapça yoktur, çünkü pencere sağdan sola yazı çizemez; Windows konsolu da
+Hintçe ve Tayca yerine İngilizce gösterir.
+
+Stoktan gelen ve henüz özel recovery'si olmayan telefon için penceredeki **İlk kurulum rehberi** ya da
+`raito-kernel-uploader guide --model SM-G780G`: o modelin adımlarını gösterir, recovery ve vbmeta dosyalarını Skyward
+sürümünden indirip SHA-256 değerlerini denetler. Odin'i siz çalıştırırsınız.
+
+Gönderimden sonra sonuç recovery'nin kendi kaydından okunur: yalnızca recovery başarıyı kaydettiyse "Kuruldu" denir, hata
+varsa nedeni gösterilir. Güncellemede telefon, onayınızla Android'de başlatılır ve açıldığı doğrulanır (en fazla 15 dakika).
+Zip'in kabul etmediği bir model, telefon yeniden başlamadan önce söylenir.
+
+Pencere açılırken GitHub'da uygulamanın yeni sürümü olup olmadığına bakılır ve indirme sayfası gösterilir; kendiliğinden bir
+şey indirilmez. `--no-update-check` bunu kapatır.
 
 Pencereyi terminalden açmak için: `raito-kernel-uploader gui` (Windows, Linux ve macOS).
 
@@ -36,13 +51,13 @@ yeniden başlamadan önceki çökmeyi okur. Pencere aynı bilgiyi ilk sayfasınd
 telefonu beklerken gösterir.
 
 Bir sorun olduğunda geliştiriciye gönderilecek günlük için: `raito-kernel-uploader log` ya da pencerede telefonun
-altındaki **Save a log**. `logs/` klasörüne `raito-log-<tarih>.zip` yazar: sağlık kontrolü, logcat (çökmeler ve ANR'ler
+altındaki **Günlüğü kaydet**. `logs/` klasörüne `raito-log-<tarih>.zip` yazar: sağlık kontrolü, logcat (çökmeler ve ANR'ler
 dahil), bellek, işlemci, sıcaklık, grafik ve depolama durumu, uygulama listesi ve bu uygulamanın son kurulum günlükleri;
 recovery'de onun günlüğü, son kurulum günlüğü ve kernel günlüğü. Seri numarası, IMEI, SIM numarası, e-posta, telefon
 numarası, MAC ve IP adresleri ve Wi-Fi adları önce silinir; neyin silindiği zip'teki `README.txt`'de yazar. Hiçbir yere
-bir şey gönderilmez, telefonda hiçbir şey değişmez. `--root` (pencerede **Include the root modules in the log** kutusu) root modüllerinin
+bir şey gönderilmez, telefonda hiçbir şey değişmez. `--root` (pencerede **Root modüllerini günlüğe ekle** kutusu) root modüllerinin
 listesini, sürümlerini, açık mı kapalı mı olduklarını ve kernel günlüğünü de ekler; telefondan root ister ve
-varsayılan olarak kapalıdır. `--full` (pencerede **Full bug report**) Android'in tam
+varsayılan olarak kapalıdır. `--full` (pencerede **Tam hata raporu**) Android'in tam
 `adb bugreport`'unu da kaydeder: 2-3 dakika sürer ve içindeki kişisel bilgiler silinmez.
 
 `-Zip <dosya>` da çalışır. Seçenekler ve ayrıntılar için [README.md](README.md).
@@ -79,4 +94,4 @@ Pencere (`src/gui.rs`, egui) ve konsol aynı kurulum akışının iki ön yüzü
 - macOS USB tanılaması (IOKit), imzalı/notarize derlemeler.
 - Linux için udev kuralını kurma önerisi.
 - İmzalı Windows exe ve GitHub Releases'a ekleyen sürüm iş akışı.
-- Çeviriler (önce Türkçe).
+- Pencerede sağdan sola yazı (Arapça çeviri için).
