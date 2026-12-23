@@ -8,6 +8,8 @@ SM-G7810 ve SM-G781N için 2026.12.18'den yeni bir ROM sürümü gerekir: o zip 
 
 English: [README.md](README.md)
 
+Projenin Telegram grubu: [t.me/raitoproject](https://t.me/raitoproject)
+
 ## İndirme
 
 Windows: [Releases](https://github.com/YatogamiRaito/raito-kernel-uploader/releases) sayfasından

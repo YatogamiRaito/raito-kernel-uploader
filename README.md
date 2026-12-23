@@ -6,6 +6,8 @@ guidance. It never formats, wipes or erases anything.
 
 The SM-G7810 and SM-G781N need a ROM release newer than 2026.12.18: that zip refuses them in the recovery, after the transfer.
 
+Telegram group of the project: [t.me/raitoproject](https://t.me/raitoproject)
+
 Türkçe: [README.tr.md](README.tr.md)
 
 ## Download
