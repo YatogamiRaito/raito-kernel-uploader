@@ -541,7 +541,12 @@ impl App {
             });
         });
         // düğmelerin yanında değil altında: uzun dillerde pencereye sığmıyordu
-        ui.label(RichText::new(tr("If something does not work, save a log and send it to the developer.")).color(c.muted));
+        ui.label(
+            RichText::new(tr(
+                "If something does not work, save a log and send it to the developer.",
+            ))
+            .color(c.muted),
+        );
         if android {
             ui.add_enabled_ui(!busy, |ui| {
                 ui.checkbox(
