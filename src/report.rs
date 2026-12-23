@@ -5,7 +5,7 @@
 
 use crate::adb::Adb;
 use crate::device::{self, Snapshot};
-use regex::{Captures, Regex};
+use regex::{Captures, Match, Regex};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -115,6 +115,32 @@ fn is_private_prop(name: &str) -> bool {
     .any(|k| n.contains(k))
 }
 
+/// Sayaç, sürüm ve sıra numaralarını telefon numarasından ayırır: hane sayısı ve iki yanındaki karakterler.
+fn is_phone(text: &str, m: &Match) -> bool {
+    let number = m.as_str();
+    let digits = number.chars().filter(char::is_ascii_digit).count();
+    let gaps = number.contains([' ', '-']);
+    if gaps && !(10..=14).contains(&digits) {
+        return false;
+    }
+    if number.starts_with(['+', '%']) && !gaps {
+        return true;
+    }
+    let mut before = text[..m.start()].chars().rev();
+    let prev = before.next().unwrap_or(' ');
+    // "OEM_HOOK_RAW[0512345678]" bir değerdir, "[05321234567]" bir liste.
+    let indexed = prev == '['
+        && before
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let next = text[m.end()..].chars().next().unwrap_or(' ');
+    !(indexed
+        || prev.is_alphanumeric()
+        || "_+/.:#-".contains(prev)
+        || next.is_alphanumeric()
+        || "_.:/-".contains(next))
+}
+
 pub struct Redactor {
     /// Tam olarak bilinen gizli değerler (seri numarası vb.).
     secrets: Vec<String>,
@@ -147,7 +173,24 @@ impl Redactor {
                 rule(r"\b89\d{16,18}\b", "SIM card numbers"),
                 rule(r"\b\d{15}\b", "IMEI / IMSI numbers"),
                 rule(r"(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b", "MAC addresses"),
-                rule(r"\+\d{8,15}\b", "phone numbers"),
+                // Wi-Fi hizmeti ağı "<adres>:<ağ adı>" diye yazar; adres yukarıda <mac> oldu.
+                rule(r"(<mac>:)()<.+>", "Wi-Fi names"),
+                rule(
+                    r"(?i)\b((?:tel|sms|smsto|mmsto):)(?:%2B|[+(])?\d[\d ()*-]{3,}[\d*]",
+                    "phone numbers",
+                ),
+                rule(
+                    r#"(?i)(\\?"(?:phone_?|mobile_?)?number\\?" ?: ?\\?")[+\d][\d ()-]{5,}"#,
+                    "phone numbers",
+                ),
+                rule(r"(?:\+|%2B)\d{8,15}\b", "phone numbers"),
+                // Boşluklu yazım: "+90 532 123 45 67", "0532 123 45 67", "(555) 123-4567".
+                rule(
+                    r"\+\d{1,3}(?:[ -]\(?\d{2,4}\)?){3,5}|\b0\d{3} \d{3} \d{2} ?\d{2}\b|\(\d{3}\) ?\d{3}-\d{4}\b",
+                    "phone numbers",
+                ),
+                // Ülke kodu olmadan, baştaki 0 ile.
+                rule(r"\b0[1-9]\d{8,9}\b", "phone numbers"),
                 rule(
                     r#"(?i)\b(ssid|wifi ?name)(\s*[=:]\s*)("[^"]*"|[^\s,;}\]]+)"#,
                     "Wi-Fi names",
@@ -181,6 +224,16 @@ impl Redactor {
                     "IP addresses" if ["127.0.0.1", "0.0.0.0"].contains(&whole) => {
                         whole.to_string()
                     }
+                    // Bilinen bir alanda (tel:, "number":) her numara silinir, yoksa yalnız numaraya benzeyen.
+                    "phone numbers"
+                        if c.get(1).is_none() && !is_phone(&out, &c.get(0).unwrap()) =>
+                    {
+                        whole.to_string()
+                    }
+                    "phone numbers" => {
+                        n += 1;
+                        format!("{}<phone>", c.get(1).map_or("", |m| m.as_str()))
+                    }
                     "Wi-Fi names" => {
                         n += 1;
                         format!("{}{}<wifi>", &c[1], &c[2])
@@ -192,7 +245,6 @@ impl Redactor {
                             "SIM card numbers" => "<iccid>",
                             "IMEI / IMSI numbers" => "<imei>",
                             "MAC addresses" => "<mac>",
-                            "phone numbers" => "<phone>",
                             _ => "<ip>",
                         };
                         tag.to_string()
@@ -512,6 +564,38 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("G780G") || s.contains("Istanbul"))
         );
+    }
+
+    #[test]
+    fn numbers_and_names_without_a_label_are_removed() {
+        for (line, gone) in [
+            ("no match for: aa:bb:cc:11:22:33:<Home Wifi 5G>", "Home"),
+            (
+                "EAPOL RX: SA:aa:bb:cc:11:22:33 DA:aa:bb:cc:44:55:66",
+                "44:55",
+            ),
+            ("call from 05321234567, ended", "0532"),
+            ("numbers [05321234567, 05339876543]", "053"),
+            ("dial 0532 123 45 67 now", "0532"),
+            ("dial +90 532 123 45 67 now", "532"),
+            ("dial (555) 123-4567 now", "4567"),
+            ("open tel:5321234567", "532"),
+            ("open sms:%2B905321234567", "532"),
+            (r#"{"number":"5321234567"}"#, "532"),
+            (r#"{\"phone_number\":\"5321234567\"}"#, "532"),
+        ] {
+            let out = Redactor::new("RF8R00TEST1", "").clean(line);
+            assert!(!out.contains(gone), "{gone} left in: {out}");
+        }
+        for line in [
+            "RILJ: [0123]> OEM_HOOK_RAW[0512345678] [PHONE0]",
+            "offset +12 200 30 40 end",
+            "time 0512345678.123 delta",
+            "id 0x0512345678 seq a-0512345678",
+            r#"{"number":"12"}"#,
+        ] {
+            assert_eq!(Redactor::new("RF8R00TEST1", "").clean(line), line);
+        }
     }
 
     #[test]
