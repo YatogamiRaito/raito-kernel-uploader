@@ -1,8 +1,8 @@
 # Raito Kernel Uploader
 
 Installs a **Raito ROM** (One UI 9 for Galaxy S20 FE, SM-G780G, SM-G781B, SM-G7810 and SM-G781N) release zip over `adb sideload`.
-It is a Rust port of the ROM's `install.ps1`: the same steps, the same checks and the same messages, plus extra
-checks and step-by-step guidance. It never formats, wipes or erases anything.
+It is the ROM's installer and replaces the earlier `install.ps1` script: the same steps, plus extra checks and step-by-step
+guidance. It never formats, wipes or erases anything.
 
 The SM-G7810 and SM-G781N need a ROM release newer than 2026.12.18: that zip refuses them in the recovery, after the transfer.
 
@@ -28,7 +28,7 @@ Put the release zip and its `.sha256` next to each other, then either
 raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip
 ```
 
-`-Zip <file>` works as in `install.ps1`. Options:
+`-Zip <file>` works too. Options:
 
 | Option | What it does |
 |---|---|
@@ -47,7 +47,7 @@ Right-click any text in the window to copy it, the selected text or the whole pa
 Every run writes a log to `logs/` next to the app (or to the user data folder when that is not writable). Attach it
 to a GitHub issue when something goes wrong.
 
-## What it does (same as install.ps1)
+## What it does
 
 1. Finds adb in PATH, then in `platform-tools` next to the app; otherwise downloads Google's official platform-tools
    and unpacks it there.
@@ -72,7 +72,7 @@ to a GitHub issue when something goes wrong.
 - Battery level (Android and recovery); below 30 % it warns and asks before continuing.
 - A summary and a single confirmation before the phone is touched.
 - What the install needs first, stock firmware or Format Data (see below), before anything is sent to the phone. The
-  "no Format Data" text of `install.ps1` is shown only when Raito ROM is being updated.
+  "no Format Data" text is shown only when Raito ROM is being updated.
 - Administrator rights are reported (not needed).
 - The window cannot be closed by accident while the phone restarts or the zip is being sent.
 - If the window cannot open (for example no OpenGL driver), the install continues in a console, which stays open at the
@@ -124,7 +124,7 @@ cargo test
 ```
 
 The tests include end-to-end runs against a fake adb (`examples/fake_adb.rs`) that check the same adb commands are
-issued in the same order as `install.ps1`.
+issued in the expected order.
 
 The window (`src/gui.rs`, egui) and the console are two front ends of the same installer: `src/installer.rs` talks to
 the user only through the `Frontend` trait in `src/ui.rs`. To try the window without a phone, build the fake adb with

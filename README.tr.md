@@ -1,8 +1,8 @@
 # Raito Kernel Uploader
 
-Raito ROM (Galaxy S20 FE için One UI 9, SM-G780G, SM-G781B, SM-G7810 ve SM-G781N) sürüm zip'ini `adb sideload` ile kurar. ROM'daki
-`install.ps1`'in Rust'a taşınmış halidir: aynı adımlar, aynı kontroller ve aynı mesajlar, üstüne ek kontroller ve
-adım adım yönlendirme. Hiçbir şeyi formatlamaz veya silmez.
+Raito ROM (Galaxy S20 FE için One UI 9, SM-G780G, SM-G781B, SM-G7810 ve SM-G781N) sürüm zip'ini `adb sideload` ile kurar. ROM'un
+kurulum uygulamasıdır ve önceki `install.ps1` betiğinin yerini alır: aynı adımlar, üstüne ek kontroller ve adım adım
+yönlendirme. Hiçbir şeyi formatlamaz veya silmez.
 
 SM-G7810 ve SM-G781N için 2026.12.18'den yeni bir ROM sürümü gerekir: o zip bu modelleri gönderimden sonra recovery'de reddeder.
 
@@ -46,23 +46,6 @@ varsayılan olarak kapalıdır. `--full` (pencerede **Full bug report**) Android
 `adb bugreport`'unu da kaydeder: 2-3 dakika sürer ve içindeki kişisel bilgiler silinmez.
 
 `-Zip <dosya>` da çalışır. Seçenekler ve ayrıntılar için [README.md](README.md).
-
-## install.ps1 eşleşmesi
-
-| install.ps1 | Rust |
-|---|---|
-| `Say` / `Fail` / `Write-Host -ForegroundColor` | `ui.rs` (`say`, `error`, renkler, log dosyası) |
-| `# 1. adb` (Get-Command, platform-tools indirme, Expand-Archive) | `tools.rs::locate_or_install_adb` |
-| Güncelleme uyarısı | `installer.rs::run` (metin birebir) |
-| `# 2. zip + checksum` | `checksum.rs` + `installer.rs::verify_checksum` |
-| `Adb-Text`, `Get-State` | `adb.rs::Adb::text`, `Adb::state` (`-join ''` ve `Trim` aynı) |
-| `Show-UsbDiagnosis` (Get-PnpDevice) | `usb.rs` + `platform/windows.rs` (SetupAPI/CfgMgr32) |
-| Model kontrolü (bootloader / sideload'da model sorusu) | `installer.rs::check_model` |
-| `# 4. recovery + sideload` (3 dk, 1 dk, 3 dk + 30 sn tanılama) | `installer.rs::enter_sideload` |
-| `adb sideload`, çıkış kodu, 1 GB / 30 sn kontrolü, OrangeFox çıkışı | `installer.rs::send` |
-
-Betikte olmayan her kontrol kodda `Ek:` yorumuyla işaretli. Kullanıcıya gösterilen İngilizce metinler betikten
-değiştirilmeden alındı; README ve XDA talimatları geçerli kalır.
 
 ## Kurulumdan önce ne gerekir?
 
