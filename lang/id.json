@@ -247,7 +247,7 @@
  "Back up the whole phone": "Cadangkan seluruh isi ponsel",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Langkah-langkah ini menghapus semua yang ada di ponsel, termasuk penyimpanan internal. Salin dulu yang Anda perlukan ke PC.",
  "Update the official firmware": "Perbarui firmware resmi",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "Ponsel harus sudah menjalankan firmware Android 13 atau yang lebih baru. Jika kartu di atas menyatakan firmware terlalu lama, instal dulu firmware resmi Samsung terbaru.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "Ponsel harus sudah menjalankan firmware Android 13 atau yang lebih baru. Jika halaman awal menyatakan firmware terlalu lama, instal dulu firmware resmi Samsung terbaru.",
  "Unlock the bootloader": "Buka kunci bootloader",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Pengaturan > Opsi pengembang > Buka kunci OEM. Lalu matikan ponsel, tahan Volume Atas dan Volume Bawah, dan sambungkan kabel; di layar peringatan, tahan Volume Atas sampai muncul pertanyaan, lalu konfirmasi. Ini menghapus isi ponsel dan mematikan Knox (Samsung Pay, Folder Aman) untuk selamanya.",
  "Get the files and Odin": "Siapkan file dan Odin",

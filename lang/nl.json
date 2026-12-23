@@ -247,7 +247,7 @@
  "Back up the whole phone": "Maak een back-up van de hele telefoon",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Deze stappen wissen alles op de telefoon, ook de interne opslag. Kopieer eerst wat je nodig hebt naar de pc.",
  "Update the official firmware": "Werk de officiële firmware bij",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "De telefoon moet al firmware met Android 13 of nieuwer draaien. Als de kaart hierboven zegt dat de firmware te oud is, installeer dan eerst de nieuwste officiële Samsung-firmware.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "De telefoon moet al firmware met Android 13 of nieuwer draaien. Als de startpagina zegt dat de firmware te oud is, installeer dan eerst de nieuwste officiële Samsung-firmware.",
  "Unlock the bootloader": "Ontgrendel de bootloader",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Instellingen > Ontwikkelaarsopties > OEM-ontgrendeling. Zet daarna de telefoon uit, houd Volume omhoog en Volume omlaag ingedrukt en sluit de kabel aan; houd op het waarschuwingsscherm Volume omhoog ingedrukt tot erom wordt gevraagd en bevestig. Hierdoor wordt de telefoon gewist en is Knox (Samsung Pay, Beveiligde map) voorgoed uitgeschakeld.",
  "Get the files and Odin": "Haal de bestanden en Odin",

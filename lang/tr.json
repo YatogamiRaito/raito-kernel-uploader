@@ -247,7 +247,7 @@
  "Back up the whole phone": "Telefonun tamamını yedekleyin",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Bu adımlar, dahili depolama dahil telefondaki her şeyi siler. Önce ihtiyacınız olanları bilgisayara kopyalayın.",
  "Update the official firmware": "Resmi firmware'i güncelleyin",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "Telefonda zaten Android 13 firmware'i veya daha yenisi çalışıyor olmalı. Yukarıdaki kart firmware'in çok eski olduğunu söylüyorsa önce en güncel resmi Samsung firmware'ini kurun.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "Telefonda zaten Android 13 firmware'i veya daha yenisi çalışıyor olmalı. Başlangıç sayfası firmware'in çok eski olduğunu söylüyorsa önce en güncel resmi Samsung firmware'ini kurun.",
  "Unlock the bootloader": "Bootloader kilidini açın",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Ayarlar > Geliştirici seçenekleri > OEM kilidi açma. Ardından telefonu kapatın, Ses Açma ve Ses Kısma tuşlarını basılı tutup kabloyu takın; uyarı ekranında sizden onay isteyene kadar Ses Açma tuşunu basılı tutun ve onaylayın. Bu işlem telefonu siler ve Knox'u (Samsung Pay, Güvenli Klasör) kalıcı olarak devre dışı bırakır.",
  "Get the files and Odin": "Dosyaları ve Odin'i edinin",

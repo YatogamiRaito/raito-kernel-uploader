@@ -59,7 +59,7 @@ pub fn steps(model: &str, files: Option<&Files>) -> Vec<(String, String)> {
         ),
         s(
             "Update the official firmware",
-            "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install \
+            "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install \
              the latest official Samsung firmware first."
                 .into(),
         ),

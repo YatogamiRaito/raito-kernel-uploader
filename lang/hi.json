@@ -247,7 +247,7 @@
  "Back up the whole phone": "पूरे फ़ोन का बैकअप लें",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "ये स्टेप फ़ोन का सब कुछ मिटा देते हैं, इंटरनल स्टोरेज भी। पहले अपनी ज़रूरत की चीज़ें PC पर कॉपी करें।",
  "Update the official firmware": "official firmware अपडेट करें",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "फ़ोन पर पहले से Android 13 या उससे नया firmware होना चाहिए। अगर ऊपर का कार्ड कहता है कि firmware बहुत पुराना है, तो पहले Samsung का सबसे नया official firmware इंस्टॉल करें।",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "फ़ोन पर पहले से Android 13 या उससे नया firmware होना चाहिए। अगर शुरुआती पेज कहता है कि firmware बहुत पुराना है, तो पहले Samsung का सबसे नया official firmware इंस्टॉल करें।",
  "Unlock the bootloader": "bootloader अनलॉक करें",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "सेटिंग्स > डेवलपर विकल्प > OEM अनलॉकिंग। फिर फ़ोन बंद करें, Volume Up और Volume Down दबाए रखें और केबल लगाएँ; चेतावनी वाली स्क्रीन पर Volume Up तब तक दबाए रखें जब तक फ़ोन पूछ न ले, और पुष्टि करें। इससे फ़ोन मिट जाता है और Knox (Samsung Pay, सुरक्षित फ़ोल्डर) हमेशा के लिए खत्म हो जाता है।",
  "Get the files and Odin": "फ़ाइलें और Odin लें",

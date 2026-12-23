@@ -247,7 +247,7 @@
  "Back up the whole phone": "Zálohujte celý telefon",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Tyto kroky vymažou z telefonu všechno, i interní úložiště. Nejdřív si do počítače zkopírujte, co potřebujete.",
  "Update the official firmware": "Aktualizujte oficiální firmware",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "V telefonu už musí být firmware s Androidem 13 nebo novější. Pokud karta výše říká, že je firmware příliš starý, nejdřív nainstalujte nejnovější oficiální firmware Samsung.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "V telefonu už musí být firmware s Androidem 13 nebo novější. Pokud úvodní stránka říká, že je firmware příliš starý, nejdřív nainstalujte nejnovější oficiální firmware Samsung.",
  "Unlock the bootloader": "Odemkněte bootloader",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Nastavení > Možnosti pro vývojáře > Odemknutí OEM. Potom telefon vypněte, podržte tlačítka pro zvýšení i snížení hlasitosti a připojte kabel; na varovné obrazovce držte zvýšení hlasitosti, dokud se nezobrazí dotaz, a potvrďte. Tím se telefon vymaže a Knox (Samsung Pay, Zabezpečená složka) navždy skončí.",
  "Get the files and Odin": "Stáhněte soubory a Odin",

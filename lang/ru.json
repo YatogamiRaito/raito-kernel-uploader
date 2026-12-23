@@ -247,7 +247,7 @@
  "Back up the whole phone": "Сделайте резервную копию всего телефона",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Эти шаги стирают всё на телефоне, включая внутреннюю память. Сначала скопируйте всё нужное на ПК.",
  "Update the official firmware": "Обновите официальную прошивку",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "На телефоне уже должна стоять прошивка Android 13 или новее. Если в карточке выше сказано, что прошивка слишком старая, сначала установите последнюю официальную прошивку Samsung.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "На телефоне уже должна стоять прошивка Android 13 или новее. Если на начальной странице сказано, что прошивка слишком старая, сначала установите последнюю официальную прошивку Samsung.",
  "Unlock the bootloader": "Разблокируйте загрузчик",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Настройки > Параметры разработчика > Разблокировка OEM. Затем выключите телефон, зажмите обе клавиши громкости (вверх и вниз) и подключите кабель; на экране с предупреждением удерживайте клавишу увеличения громкости, пока не появится запрос, и подтвердите. Это стирает телефон и навсегда отключает Knox (Samsung Pay, «Защищенную папку»).",
  "Get the files and Odin": "Скачайте файлы и Odin",

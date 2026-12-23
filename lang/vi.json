@@ -247,7 +247,7 @@
  "Back up the whole phone": "Sao lưu toàn bộ điện thoại",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Các bước này xóa mọi thứ trên điện thoại, kể cả bộ nhớ trong. Hãy chép những gì bạn cần sang máy tính trước.",
  "Update the official firmware": "Cập nhật firmware chính thức",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "Điện thoại phải đang chạy firmware Android 13 hoặc mới hơn. Nếu thẻ ở trên báo firmware quá cũ, hãy cài firmware chính thức mới nhất của Samsung trước.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "Điện thoại phải đang chạy firmware Android 13 hoặc mới hơn. Nếu trang đầu báo firmware quá cũ, hãy cài firmware chính thức mới nhất của Samsung trước.",
  "Unlock the bootloader": "Mở khóa bootloader",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Cài đặt > Tùy chọn cho nhà phát triển > Mở khóa OEM. Sau đó tắt điện thoại, giữ nút Tăng âm lượng và Giảm âm lượng rồi cắm cáp; ở màn hình cảnh báo, giữ nút Tăng âm lượng cho đến khi máy hỏi, rồi xác nhận. Thao tác này xóa điện thoại và làm mất vĩnh viễn Knox (Samsung Pay, Thư mục bảo mật).",
  "Get the files and Odin": "Lấy các tệp và Odin",

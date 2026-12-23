@@ -247,7 +247,7 @@
  "Back up the whole phone": "Fai un backup dell'intero telefono",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Questi passaggi cancellano tutto ciò che c'è sul telefono, anche la memoria interna. Copia prima sul PC ciò che ti serve.",
  "Update the official firmware": "Aggiorna il firmware ufficiale",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "Sul telefono deve già esserci un firmware Android 13 o più recente. Se la scheda qui sopra dice che il firmware è troppo vecchio, installa prima il firmware ufficiale Samsung più recente.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "Sul telefono deve già esserci un firmware Android 13 o più recente. Se la pagina iniziale dice che il firmware è troppo vecchio, installa prima il firmware ufficiale Samsung più recente.",
  "Unlock the bootloader": "Sblocca il bootloader",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Impostazioni > Opzioni sviluppatore > Sblocco OEM. Poi spegni il telefono, tieni premuti Volume su e Volume giù e collega il cavo; nella schermata di avviso tieni premuto Volume su finché non te lo chiede, e conferma. Questo cancella il telefono e disabilita Knox (Samsung Pay, Cartella sicura) per sempre.",
  "Get the files and Odin": "Procurati i file e Odin",

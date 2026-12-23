@@ -247,7 +247,7 @@
  "Back up the whole phone": "Faceți backup la tot telefonul",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.": "Acești pași șterg tot de pe telefon, inclusiv stocarea internă. Copiați mai întâi pe PC ce aveți nevoie.",
  "Update the official firmware": "Actualizați firmware-ul oficial",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.": "Telefonul trebuie să aibă deja firmware de Android 13 sau mai nou. Dacă fișa de mai sus spune că firmware-ul este prea vechi, instalați mai întâi cel mai recent firmware oficial Samsung.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.": "Telefonul trebuie să aibă deja firmware de Android 13 sau mai nou. Dacă pagina de început spune că firmware-ul este prea vechi, instalați mai întâi cel mai recent firmware oficial Samsung.",
  "Unlock the bootloader": "Deblocați bootloader-ul",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.": "Setări > Opțiuni dezvoltator > Deblocare OEM. Apoi opriți telefonul, țineți apăsate Volum sus și Volum jos și conectați cablul; pe ecranul de avertizare țineți apăsat Volum sus până când vă întreabă și confirmați. Aceasta șterge telefonul și dezactivează definitiv Knox (Samsung Pay, Folder securizat).",
  "Get the files and Odin": "Luați fișierele și Odin",

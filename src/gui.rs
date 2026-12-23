@@ -539,8 +539,9 @@ impl App {
                     start = Some(true);
                 }
             });
-            ui.label(RichText::new(tr("If something does not work, save a log and send it to the developer.")).color(c.muted));
         });
+        // düğmelerin yanında değil altında: uzun dillerde pencereye sığmıyordu
+        ui.label(RichText::new(tr("If something does not work, save a log and send it to the developer.")).color(c.muted));
         if android {
             ui.add_enabled_ui(!busy, |ui| {
                 ui.checkbox(
@@ -798,11 +799,12 @@ impl App {
         ui.add_space(12.0);
         let busy = guide.running();
         ui.horizontal(|ui| {
+            ui.set_min_height(34.0); // etiket düğmelerle aynı hizada dursun
             ui.label(tr("Model"));
             for model in guide::MODELS {
                 let chosen = guide.model == Some(model);
                 if ui
-                    .add_enabled(!busy, egui::Button::selectable(chosen, model))
+                    .add_enabled(!busy, egui::Button::new(model).selected(chosen))
                     .clicked()
                     && !chosen
                 {

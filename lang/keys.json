@@ -247,7 +247,7 @@
  "Back up the whole phone",
  "These steps erase everything on the phone, the internal storage too. Copy what you need to the PC first.",
  "Update the official firmware",
- "The phone must already run Android 13 firmware or newer. If the card above says the firmware is too old, install the latest official Samsung firmware first.",
+ "The phone must already run Android 13 firmware or newer. If the start page says the firmware is too old, install the latest official Samsung firmware first.",
  "Unlock the bootloader",
  "Settings > Developer options > OEM unlocking. Then switch the phone off, hold Volume Up and Volume Down and connect the cable; on the warning screen hold Volume Up until it asks, and confirm. This erases the phone and ends Knox (Samsung Pay, Secure Folder) for good.",
  "Get the files and Odin",
