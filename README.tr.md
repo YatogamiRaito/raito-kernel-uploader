@@ -4,6 +4,8 @@ Raito ROM (Galaxy S20 FE için One UI 9, SM-G780G, SM-G781B, SM-G7810 ve SM-G781
 `install.ps1`'in Rust'a taşınmış halidir: aynı adımlar, aynı kontroller ve aynı mesajlar, üstüne ek kontroller ve
 adım adım yönlendirme. Hiçbir şeyi formatlamaz veya silmez.
 
+SM-G7810 ve SM-G781N için 2026.12.18'den yeni bir ROM sürümü gerekir: o zip bu modelleri gönderimden sonra recovery'de reddeder.
+
 English: [README.md](README.md)
 
 ## İndirme
@@ -28,7 +30,9 @@ Pencereyi terminalden açmak için: `raito-kernel-uploader gui` (Windows, Linux 
 
 Telefonun durumu ve sağlık kontrolü için: `raito-kernel-uploader status`. Android'de açık telefonu okur, hiçbir şeyi
 değiştirmez: eski firmware, çalışmayan ya da uymayan modem, başka bir sistemden kalan veri (Format Data yapılmadan
-kurulum), Raito ROM'un olmayan kernel, açılıştan beri çökmeler, depolama ve pil. Pencere aynı bilgiyi ilk sayfasında,
+kurulum), Raito ROM'un olmayan kernel, kernel çökmesi ya da donması yüzünden yeniden başlama, açılıştan beri çökmeler,
+depolama ve pil. Recovery'de verinin şifre anahtarını, yarım kalan kurulum ya da geri yüklemeyi, başarısız son kurulumu ve
+yeniden başlamadan önceki çökmeyi okur. Pencere aynı bilgiyi ilk sayfasında,
 telefonu beklerken gösterir.
 
 Bir sorun olduğunda geliştiriciye gönderilecek günlük için: `raito-kernel-uploader log` ya da pencerede telefonun

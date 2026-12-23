@@ -4,6 +4,8 @@ Installs a **Raito ROM** (One UI 9 for Galaxy S20 FE, SM-G780G, SM-G781B, SM-G78
 It is a Rust port of the ROM's `install.ps1`: the same steps, the same checks and the same messages, plus extra
 checks and step-by-step guidance. It never formats, wipes or erases anything.
 
+The SM-G7810 and SM-G781N need a ROM release newer than 2026.12.18: that zip refuses them in the recovery, after the transfer.
+
 Türkçe: [README.tr.md](README.tr.md)
 
 ## Download
