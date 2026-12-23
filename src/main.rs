@@ -31,7 +31,7 @@ use ui::{Console, Ui};
 #[command(
     name = "raito-kernel-uploader",
     version,
-    about = "Installs a Raito ROM (One UI 9 for Galaxy S20 FE, SM-G780G / SM-G781B) release zip over adb sideload.",
+    about = "Installs a Raito ROM (One UI 9 for Galaxy S20 FE, SM-G780G / G781B / G7810 / G781N) release zip over adb sideload.",
     long_about = "Installs a Raito ROM release zip over adb sideload. Downloads Google's platform-tools if adb is \
                   missing, checks the phone model, verifies the zip against its .sha256 and sideloads it through \
                   Skyward, OrangeFox or TWRP. It never formats, wipes or erases anything.\n\n\

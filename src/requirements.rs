@@ -1,7 +1,7 @@
 //! Kurulumdan önce ne gerekiyor? İki ayrı soru, ikisi de telefona bir şey gönderilmeden cevaplanır:
 //!
 //! 1. **Stok firmware gerekli mi?** Zip modem, önyükleyici gibi firmware bölümlerini yazmaz ve yeterince yeni bir
-//!    firmware ister (G780GXXU3DVK5, G781BXXU4GVK6). Bootloader daha eskiyse önce güncel stok kurulmalı; yeterliyse
+//!    firmware ister (G780GXXU3DVK5, G781BXXU4GVK6, G7810ZCU3GVK7, G7810ZHU3GVK6, G781NKSU3FVK6). Bootloader daha eskiyse önce güncel stok kurulmalı; yeterliyse
 //!    hangi ROM'dan gelinirse gelinsin stok kurmak gerekmez. Sınırlar zip'in updater-script'inden okunur ve onunla
 //!    aynı biçimde karşılaştırılır (`verify_no_downgrade`).
 //! 2. **Format Data gerekli mi?** Veriler yalnızca Raito ROM'un üzerine Raito ROM kurulunca korunur. UN1CA dahil başka
@@ -106,7 +106,13 @@ pub fn parse_hex(s: &str) -> Vec<u8> {
 // ---------------------------------------------------------------------------------------------
 
 /// Zip'te updater-script okunamazsa kullanılan en düşük bootloader sürümleri (README'deki değerler).
-const DEFAULT_MIN_FIRMWARE: [&str; 2] = ["G780GXXU3DVK5", "G781BXXU4GVK6"];
+const DEFAULT_MIN_FIRMWARE: [&str; 5] = [
+    "G780GXXU3DVK5",
+    "G781BXXU4GVK6",
+    "G7810ZCU3GVK7",
+    "G7810ZHU3GVK6",
+    "G781NKSU3FVK6",
+];
 
 /// Kurulacak sürüm hakkında zip'ten okunanlar.
 #[derive(Debug, Clone, PartialEq, Eq)]

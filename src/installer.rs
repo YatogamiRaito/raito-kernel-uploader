@@ -81,6 +81,10 @@ pub fn model_from_bootloader(bootloader: &str) -> Option<&'static str> {
         Some("SM-G780G")
     } else if upper.starts_with("G781B") {
         Some("SM-G781B")
+    } else if upper.starts_with("G7810") {
+        Some("SM-G7810")
+    } else if upper.starts_with("G781N") {
+        Some("SM-G781N")
     } else {
         None
     }
@@ -505,13 +509,18 @@ impl<'a> Installer<'a> {
             let answer = ui
                 .choose(
                     "the model from the phone's label or Settings > About phone",
-                    &[("G780G", "SM-G780G (4G)"), ("G781B", "SM-G781B (5G)")],
+                    &[
+                        ("G780G", "SM-G780G (4G)"),
+                        ("G781B", "SM-G781B (5G)"),
+                        ("G7810", "SM-G7810 (5G, China/Hong Kong)"),
+                        ("G781N", "SM-G781N (5G, Korea)"),
+                    ],
                 )
                 .unwrap_or_default();
             let answer = normalize_model_answer(&answer);
-            if answer != "G780G" && answer != "G781B" {
+            if !["G780G", "G781B", "G7810", "G781N"].contains(&answer.as_str()) {
                 return fail(
-                    "Not confirmed (only G780G and G781B are supported). Go back to the recovery's main screen and run this script again.",
+                    "Not confirmed (only G780G, G781B, G7810 and G781N are supported). Go back to the recovery's main screen and run this script again.",
                 );
             }
             ui.say(&format!("Model confirmed by the user: SM-{answer}"));

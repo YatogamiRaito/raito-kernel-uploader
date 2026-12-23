@@ -1,6 +1,6 @@
 # Raito Kernel Uploader
 
-Installs a **Raito ROM** (One UI 9 for Galaxy S20 FE, SM-G780G and SM-G781B) release zip over `adb sideload`.
+Installs a **Raito ROM** (One UI 9 for Galaxy S20 FE, SM-G780G, SM-G781B, SM-G7810 and SM-G781N) release zip over `adb sideload`.
 It is a Rust port of the ROM's `install.ps1`: the same steps, the same checks and the same messages, plus extra
 checks and step-by-step guidance. It never formats, wipes or erases anything.
 
@@ -50,7 +50,7 @@ to a GitHub issue when something goes wrong.
 1. Finds adb in PATH, then in `platform-tools` next to the app; otherwise downloads Google's official platform-tools
    and unpacks it there.
 2. Verifies the zip against `<zip>.sha256`.
-3. Reads the phone state. In Android or recovery it reads `ro.boot.bootloader` and accepts only G780G\* and G781B\*.
+3. Reads the phone state. In Android or recovery it reads `ro.boot.bootloader` and accepts only G780G\*, G781B\*, G7810\* and G781N\*.
    In sideload mode it asks you to type the model (never "yes", because OrangeFox's Format Data also asks for "yes").
 4. Reboots to recovery when needed (waits up to 3 minutes), detects Skyward or OrangeFox/TWRP, starts sideload with
    `twrp sideload`, and waits for sideload mode (1 minute, then 3 more minutes with USB diagnosis every 30 seconds).
@@ -86,7 +86,7 @@ to a GitHub issue when something goes wrong.
 | Firmware that is too old, whatever the ROM | **latest official firmware first** | needed first |
 
 **Stock firmware.** The release zip does not contain the modem and bootloader, so it needs a phone with Android 13
-firmware: bootloader `G780GXXU3DVK5` or newer on the SM-G780G (4G), `G781BXXU4GVK6` or newer on the SM-G781B (5G). The app
+firmware: bootloader `G780GXXU3DVK5` or newer on the SM-G780G (4G), `G781BXXU4GVK6` or newer on the SM-G781B (5G), `G7810ZCU3GVK7` / `G7810ZHU3GVK6` on the SM-G7810, `G781NKSU3FVK6` on the SM-G781N. The app
 reads these limits from the zip's own `updater-script` and compares `ro.boot.bootloader` the same way as the zip does
 (`verify_no_downgrade`), but before the phone restarts instead of at the end with error E3003.
 

@@ -1,6 +1,6 @@
 # Raito Kernel Uploader
 
-Raito ROM (Galaxy S20 FE için One UI 9, SM-G780G ve SM-G781B) sürüm zip'ini `adb sideload` ile kurar. ROM'daki
+Raito ROM (Galaxy S20 FE için One UI 9, SM-G780G, SM-G781B, SM-G7810 ve SM-G781N) sürüm zip'ini `adb sideload` ile kurar. ROM'daki
 `install.ps1`'in Rust'a taşınmış halidir: aynı adımlar, aynı kontroller ve aynı mesajlar, üstüne ek kontroller ve
 adım adım yönlendirme. Hiçbir şeyi formatlamaz veya silmez.
 
@@ -69,7 +69,7 @@ değiştirilmeden alındı; README ve XDA talimatları geçerli kalır.
 | Stok One UI | yeniden kurulmaz; Odin yalnız recovery ve vbmeta için | **önce gerekir** |
 | Çok eski firmware (ROM ne olursa olsun) | **önce güncel resmî firmware** | önce gerekir |
 
-En düşük bootloader sürümü: SM-G780G (4G) için `G780GXXU3DVK5`, SM-G781B (5G) için `G781BXXU4GVK6`. Sınırlar zip'in kendi
+En düşük bootloader sürümü: SM-G780G (4G) için `G780GXXU3DVK5`, SM-G781B (5G) için `G781BXXU4GVK6`, SM-G7810 için `G7810ZCU3GVK7` / `G7810ZHU3GVK6`, SM-G781N için `G781NKSU3FVK6`. Sınırlar zip'in kendi
 `updater-script`'inden okunur. Telefon recovery ya da sideload modundayken kurulu ROM okunamaz; uygulama tahmin etmez, sorar.
 Önce yapılması gereken bir şey varsa telefona hiçbir şey göndermeden durur ve adımları gösterir.
 

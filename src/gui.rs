@@ -603,7 +603,7 @@ impl App {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "One UI 9 for Galaxy S20 FE (SM-G780G and SM-G781B), sent over adb sideload.",
+                "One UI 9 for Galaxy S20 FE (SM-G780G, G781B, G7810, G781N), sent over adb sideload.",
             )
             .color(c.muted),
         );

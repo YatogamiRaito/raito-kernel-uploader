@@ -401,7 +401,7 @@ pub fn phone_findings(props: &HashMap<String, String>) -> Vec<Finding> {
         None => out.push(Finding::new(
             Level::Error,
             "This phone is not supported",
-            format!("It reports bootloader '{bootloader}'. Raito ROM is only for the SM-G780G and SM-G781B."),
+            format!("It reports bootloader '{bootloader}'. Raito ROM is only for the SM-G780G, SM-G781B, SM-G7810 and SM-G781N."),
         )),
         Some(model) => {
             let em = prop("ro.boot.em.model");
@@ -789,6 +789,8 @@ pub fn summary(s: &Snapshot) -> Vec<(&'static str, String)> {
     let model = match s.model() {
         Some("SM-G780G") => "SM-G780G (4G)".to_string(),
         Some("SM-G781B") => "SM-G781B (5G)".to_string(),
+        Some("SM-G7810") => "SM-G7810 (5G)".to_string(),
+        Some("SM-G781N") => "SM-G781N (5G)".to_string(),
         _ => s.prop("ro.product.vendor.model").to_string(),
     };
     rows.push(("Phone", model));
