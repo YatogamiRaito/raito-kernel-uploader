@@ -39,7 +39,7 @@ use ui::{Console, Ui};
     long_about = "Installs a Raito ROM release zip over adb sideload. Downloads Google's platform-tools if adb is \
                   missing, checks the phone model, verifies the zip against its .sha256 and sideloads it through \
                   Skyward, OrangeFox or TWRP. It never formats, wipes or erases anything.\n\n\
-                  Example: raito-kernel-uploader S20FE-OneUI9-2026.12.18.zip",
+                  Example: raito-kernel-uploader S20FE-OneUI9-1.0.0.zip",
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
@@ -208,7 +208,7 @@ fn resolve_zip(ui: &Ui, args: &InstallArgs, here: &Path) -> Result<PathBuf, AppE
     }
     if !interactive {
         return Err(AppError::Fail(
-            "No zip given. Run: raito-kernel-uploader <S20FE-OneUI9-date>.zip (its .sha256 must be next to it)".into(),
+            "No zip given. Run: raito-kernel-uploader <S20FE-OneUI9-version>.zip (its .sha256 must be next to it)".into(),
         ));
     }
     if candidates.len() > 1 {

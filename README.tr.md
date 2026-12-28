@@ -24,7 +24,7 @@ Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:
 - `raito-kernel-uploader.exe`'ye çift tıklayın: bir pencere açılır, yanındaki zip'i seçer ya da zip'i pencereye (veya
   doğrudan exe'nin üzerine) bırakırsınız. **Zip'i ve telefonu denetle** düğmesine basın; telefon yeniden başlamadan
   önce bir kez daha sorulur, veya
-- terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip` (pencere açılmaz, eskisi gibi çalışır)
+- terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-1.0.0.zip` (pencere açılmaz, eskisi gibi çalışır)
 
 Penceredeki her yazı sağ tıkla kopyalanır: yazının kendisi, seçili metin ya da sayfanın tamamı.
 

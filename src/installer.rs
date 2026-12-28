@@ -472,7 +472,7 @@ impl<'a> Installer<'a> {
             Ok(true) => {}
             Ok(false) => {
                 return fail(format!(
-                    "{} is not a zip file. Give the release zip (S20FE-OneUI9-<date>.zip), not the .sha256 or another file.",
+                    "{} is not a zip file. Give the release zip (S20FE-OneUI9-<version>.zip), not the .sha256 or another file.",
                     zip.display()
                 ));
             }

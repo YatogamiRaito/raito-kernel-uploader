@@ -410,8 +410,8 @@ fn get<'a>(pairs: &'a [(String, String)], key: &str) -> &'a str {
         .unwrap_or("")
 }
 
-/// Raito sürümleri adını tarihten alır: `3.2.1-2026.12.18`, `3.2.1-2026.12.09-2`. UN1CA'da commit kodu durur:
-/// `3.2.1-9f8add9e`.
+/// 1.0.0'dan önceki Raito sürümleri adını tarihten alır: `3.2.1-2026.12.18`, `3.2.1-2026.12.09-2`. UN1CA'da commit
+/// kodu durur: `3.2.1-9f8add9e`. 1.0.0 ve sonrasının adı UN1CA'nınkine benzer; onları prop ayırt eder.
 fn has_release_date(version: &str) -> bool {
     let Some((_, tag)) = version.split_once('-') else {
         return false;
@@ -842,6 +842,24 @@ is_substring("G781BXX", getprop("ro.boot.bootloader")) && verify_no_downgrade(ge
             "ro.build.version.release=17",
         ]);
         assert!(matches!(test_build, InstalledRom::Raito { .. }));
+    }
+
+    #[test]
+    fn a_numbered_raito_release_is_told_by_its_property_or_file() {
+        for mark in ["ro.raito.thermal_profiles=1", "raito_file=yes"] {
+            for version in ["1.0.0", "1.12.3", "1.0.1-3e5a7cd6"] {
+                let found = rom(&[
+                    &format!("ro.unica.version={version}"),
+                    "ro.unica.device=r8q",
+                    mark,
+                    "ro.build.version.release=17",
+                ]);
+                match found {
+                    InstalledRom::Raito { version: named, .. } => assert_eq!(named, version),
+                    other => panic!("{version} ({mark}): {other:?}"),
+                }
+            }
+        }
     }
 
     #[test]

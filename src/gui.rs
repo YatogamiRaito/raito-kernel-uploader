@@ -709,7 +709,7 @@ impl App {
                     None => {
                         ui.label(RichText::new(tr("Drop the release zip here")).size(17.0));
                         ui.label(
-                            RichText::new(tr("S20FE-OneUI9-<date>.zip, with its .sha256 file in the same folder."))
+                            RichText::new(tr("S20FE-OneUI9-<version>.zip, with its .sha256 file in the same folder."))
                             .color(c.muted),
                         );
                     }

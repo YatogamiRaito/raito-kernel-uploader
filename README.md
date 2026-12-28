@@ -27,7 +27,7 @@ Put the release zip and its `.sha256` next to each other, then either
 - run it from a terminal, where it works as before without a window:
 
 ```powershell
-raito-kernel-uploader.exe S20FE-OneUI9-2026.12.18.zip
+raito-kernel-uploader.exe S20FE-OneUI9-1.0.0.zip
 ```
 
 `-Zip <file>` works too. Options:
