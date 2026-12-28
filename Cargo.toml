@@ -1,6 +1,6 @@
 [package]
 name = "raito-kernel-uploader"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Installs Raito ROM (One UI 9 for Galaxy S20 FE) release zips over adb sideload."
 repository = "https://github.com/YatogamiRaito/raito-kernel-uploader"
