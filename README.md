@@ -1,10 +1,12 @@
 # Raito Kernel Uploader
 
 Installs a **Raito ROM** (One UI 9 for Galaxy S20 FE, SM-G780G, SM-G781B, SM-G7810 and SM-G781N) release zip over `adb sideload`.
-It is the ROM's installer and replaces the earlier `install.ps1` script: the same steps, plus extra checks and step-by-step
-guidance. It never formats, wipes or erases anything.
+It is the ROM's installer, with checks before every step and step-by-step guidance. It never formats, wipes or erases anything.
 
-The SM-G7810 and SM-G781N need a ROM release newer than 2026.12.18: that zip refuses them in the recovery, after the transfer.
+The SM-G7810 and SM-G781N need ROM 2026.12.23 or newer.
+
+This app is for the first install and for whole zips. From Raito ROM 1.0.0 on, the phone's own **Raito Kernel** app installs the
+small updates that follow.
 
 Telegram group of the project: [t.me/raitoproject](https://t.me/raitoproject)
 
@@ -112,7 +114,8 @@ reads these limits from the zip's own `updater-script` and compares `ro.boot.boo
 (`verify_no_downgrade`), but before the phone restarts instead of at the end with error E3003.
 
 **Format Data.** Data is kept only when Raito ROM is installed over Raito ROM. The app recognises Raito ROM in the running
-Android by the release date in `ro.unica.version` (or `ro.raito.thermal_profiles` / `init.raito.repair.sh`). One case still needs
+Android by what only this ROM has (`ro.raito.thermal_profiles` or `init.raito.repair.sh`), and releases before 2026.12.15 by the date
+in `ro.unica.version`. One case still needs
 Format Data: going back to an older release with a lower kernel level or Android version, because the phone's key storage
 refuses it. The level is read from the `boot` partition and from `boot.img` in the zip.
 

@@ -1,10 +1,12 @@
 # Raito Kernel Uploader
 
 Raito ROM (Galaxy S20 FE için One UI 9, SM-G780G, SM-G781B, SM-G7810 ve SM-G781N) sürüm zip'ini `adb sideload` ile kurar. ROM'un
-kurulum uygulamasıdır ve önceki `install.ps1` betiğinin yerini alır: aynı adımlar, üstüne ek kontroller ve adım adım
-yönlendirme. Hiçbir şeyi formatlamaz veya silmez.
+kurulum uygulamasıdır: her adımdan önce denetler, adım adım yönlendirir. Hiçbir şeyi formatlamaz veya silmez.
 
-SM-G7810 ve SM-G781N için 2026.12.18'den yeni bir ROM sürümü gerekir: o zip bu modelleri gönderimden sonra recovery'de reddeder.
+SM-G7810 ve SM-G781N için ROM 2026.12.23 ya da daha yenisi gerekir.
+
+Bu uygulama ilk kurulum ve tam zip içindir. Raito ROM 1.0.0'dan sonraki küçük güncellemeleri telefondaki **Raito Kernel**
+uygulaması kurar.
 
 English: [README.md](README.md)
 
