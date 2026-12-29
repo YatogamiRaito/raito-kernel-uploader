@@ -5,7 +5,7 @@ It is the ROM's installer, with checks before every step and step-by-step guidan
 
 The SM-G7810 and SM-G781N need ROM 2026.12.23 or newer.
 
-This app is for the first install and for whole zips. From Raito ROM 1.0.0 on, the phone's own **Raito Kernel** app installs the
+This app is for the first install and for whole zips. From Raito ROM 1.0.1 on, the phone's own **Raito Kernel** app installs the
 small updates that follow.
 
 Telegram group of the project: [t.me/raitoproject](https://t.me/raitoproject)
@@ -29,7 +29,7 @@ Put the release zip and its `.sha256` next to each other, then either
 - run it from a terminal, where it works as before without a window:
 
 ```powershell
-raito-kernel-uploader.exe S20FE-OneUI9-1.0.0.zip
+raito-kernel-uploader.exe S20FE-OneUI9-1.0.1.zip
 ```
 
 `-Zip <file>` works too. Options:

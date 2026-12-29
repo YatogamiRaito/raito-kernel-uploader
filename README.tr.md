@@ -5,7 +5,7 @@ kurulum uygulamasıdır: her adımdan önce denetler, adım adım yönlendirir. 
 
 SM-G7810 ve SM-G781N için ROM 2026.12.23 ya da daha yenisi gerekir.
 
-Bu uygulama ilk kurulum ve tam zip içindir. Raito ROM 1.0.0'dan sonraki küçük güncellemeleri telefondaki **Raito Kernel**
+Bu uygulama ilk kurulum ve tam zip içindir. Raito ROM 1.0.1'den sonraki küçük güncellemeleri telefondaki **Raito Kernel**
 uygulaması kurar.
 
 English: [README.md](README.md)
@@ -26,7 +26,7 @@ Zip'i ve `.sha256` dosyasını yan yana koyun, sonra:
 - `raito-kernel-uploader.exe`'ye çift tıklayın: bir pencere açılır, yanındaki zip'i seçer ya da zip'i pencereye (veya
   doğrudan exe'nin üzerine) bırakırsınız. **Zip'i ve telefonu denetle** düğmesine basın; telefon yeniden başlamadan
   önce bir kez daha sorulur, veya
-- terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-1.0.0.zip` (pencere açılmaz, eskisi gibi çalışır)
+- terminalden: `raito-kernel-uploader.exe S20FE-OneUI9-1.0.1.zip` (pencere açılmaz, eskisi gibi çalışır)
 
 Penceredeki her yazı sağ tıkla kopyalanır: yazının kendisi, seçili metin ya da sayfanın tamamı.
 
